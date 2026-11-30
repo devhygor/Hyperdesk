@@ -3,6 +3,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const ok = (ch) => typeof ch === 'string' && ch.startsWith('hmd:');
 
+// canal direto até o processo do mouse/teclado (só a janela invisível do host recebe): MessagePort não
+// passa pelo contextBridge, então vai para a página por window.postMessage
+ipcRenderer.on('hmd:input-port', (e) => window.postMessage('hmd:input-port', '*', e.ports));
+
 contextBridge.exposeInMainWorld('hmd', {
   invoke: (ch, ...a) => (ok(ch) ? ipcRenderer.invoke(ch, ...a) : Promise.reject(new Error('canal inválido'))),
   send: (ch, ...a) => { if (ok(ch)) ipcRenderer.send(ch, ...a); },

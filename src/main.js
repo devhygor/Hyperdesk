@@ -6,7 +6,7 @@
 //   • cliente: lista os PCs da rede e abre janelas de visualização para controlá-los.
 const {
   app, BrowserWindow, ipcMain, desktopCapturer, screen, clipboard,
-  Tray, Menu, nativeImage, safeStorage, shell,
+  Tray, Menu, nativeImage, safeStorage, shell, utilityProcess, MessageChannelMain,
 } = require('electron');
 const path = require('path');
 const os = require('os');
@@ -14,9 +14,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const dgram = require('dgram');
 const { WebSocketServer } = require('ws');
-const { Injector } = require('./input/injector');
 const { WinHelper } = require('./input/winhelper');
-const { KEYMAP } = require('./keymap');
 const updater = require('./updater');
 
 const DEV = !app.isPackaged;
@@ -142,7 +140,52 @@ function registerFail(ip) {
 }
 
 // ---------------------------------------------------------------- servidor (este PC sendo controlado)
-const injector = new Injector();
+// Mouse/teclado remotos num processo à parte (src/input/input-worker.js), com canal direto da janela
+// invisível até ele: se o principal ficar preso (o Windows prende a thread principal enquanto um clique
+// arrasta janela ou abre o menu da bandeja), o "soltar o botão" ainda chega e o solta.
+let inputProc = null;
+let inputStatus = '';
+let inputCrashes = 0;
+const toInput = (m) => { try { inputProc?.postMessage(m); } catch {} };
+function startInputWorker() {
+  if (inputProc || app.isQuitting) return;
+  const file = path.join(__dirname, 'input', 'input-worker.js').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+  const proc = utilityProcess.fork(file, [], { serviceName: 'Hyperdesk mouse e teclado', stdio: 'pipe' });
+  inputProc = proc;
+  // erro antes de o processo conseguir falar com o principal (ex.: falha ao carregar) vai para o log
+  proc.stdout?.on('data', (d) => console.log('[mouse/teclado]', String(d).trim()));
+  proc.stderr?.on('data', (d) => console.error('[mouse/teclado]', String(d).trim()));
+  proc.on('message', (m) => {
+    if (m?.t === 'status') { inputStatus = m.status; pushState(); }
+    else if (m?.t === 'log') (m.level === 'error' ? console.error : m.level === 'warn' ? console.warn : console.log)(m.text);
+  });
+  proc.on('exit', (code) => {
+    if (inputProc !== proc) return;
+    inputProc = null;
+    if (app.isQuitting) return;
+    inputCrashes++;
+    console.error(`[mouse/teclado] o processo saiu (código ${code}): reabrindo`);
+    setTimeout(startInputWorker, Math.min(30_000, 1000 * inputCrashes));
+  });
+  sendInputSession();
+  connectInputPort();
+}
+// canal direto janela invisível -> processo do mouse/teclado (refeito se um dos dois reabrir)
+function connectInputPort() {
+  if (!inputProc || !hostWin || hostWin.isDestroyed()) return;
+  const { port1, port2 } = new MessageChannelMain();
+  inputProc.postMessage({ t: 'port' }, [port1]);
+  hostWin.webContents.postMessage('hmd:input-port', null, [port2]);
+}
+// telas da sessão (o processo do mouse converte as coordenadas com elas); sem sessão, solta tudo
+function sendInputSession() {
+  toInput({
+    t: 'session',
+    session: session?.current
+      ? { screens: session.screens.map(({ sourceId, rect }) => ({ sourceId, rect })), current: session.current.sourceId }
+      : null,
+  });
+}
 // Windows: área de transferência e vigia de janela de administrador num processo à parte
 const winHelper = new WinHelper({ onForeground: (on, name) => onAdminForeground(on, name) });
 const USE_HELPER = process.platform === 'win32';
@@ -312,21 +355,11 @@ const publicScreens = () =>
   (session?.screens || []).map(({ sourceId, label, width, height, primary, all, virtual }) =>
     ({ sourceId, label, width, height, primary, all: !!all, virtual: !!virtual }));
 
-function updateLayout() {
-  const rs = session.screens.map((s) => s.rect);
-  if (!rs.length) return;
-  const x0 = Math.min(...rs.map((r) => r.x)), y0 = Math.min(...rs.map((r) => r.y));
-  injector.layout({
-    x: x0, y: y0,
-    width: Math.max(...rs.map((r) => r.x + r.width)) - x0,
-    height: Math.max(...rs.map((r) => r.y + r.height)) - y0,
-  });
-}
 
 function startCapture(scr, first) {
   step('iniciar captura');
   session.current = scr;
-  updateLayout();
+  sendInputSession();
   const msg = {
     type: first ? 'start' : 'switch',
     sid: session.sid,
@@ -361,6 +394,7 @@ function onCaptured({ width, height, label, slot, sourceId }) {
   }
   if (match && match !== session.current) {
     session.current = match;
+    sendInputSession();
     sendCtlToViewer({ t: 'screens', screens: publicScreens(), current: match.sourceId });
   }
 }
@@ -480,7 +514,7 @@ function onDisplaysChanged() {
     if (!session) return;
     session.current = session.screens.find((x) => x.sourceId === session.current?.sourceId)
       || session.screens.find((x) => x.primary) || session.screens[0];
-    updateLayout();
+    sendInputSession();
     console.log('[servidor] telas agora:', session.screens.map((x) => x.label).join(', '));
     sendCtlToViewer({ t: 'screens', screens: publicScreens(), current: session.current?.sourceId, canVirtual: CAN_VIRTUAL });
   }, 600);
@@ -490,9 +524,9 @@ function endSession() {
   step('encerrar sessão');
   if (!session) return;
   hostWin?.webContents.send('hmd:host', { type: 'stop' });
-  injector.releaseAll();
   try { session.ws.close(); } catch {}
   session = null;
+  sendInputSession(); // solta botões e teclas que ficaram apertados
   bannerHidden = false;
   stopVirtualDisplay();
   hideBanner();
@@ -501,34 +535,6 @@ function endSession() {
 }
 
 // ---- mensagens que chegam do PC controlador (via canal de dados do WebRTC)
-function handleInput(str) {
-  step('mouse/teclado');
-  if (!session?.current) return;
-  let m;
-  try { m = JSON.parse(str); } catch { return; }
-  const scr = (m.s && session.screens.find((x) => x.sourceId === m.s)) || session.current;
-  const r = scr.rect;
-  const toPx = () => {
-    const x = Math.min(Math.max(+m.x || 0, 0), 1);
-    const y = Math.min(Math.max(+m.y || 0, 0), 1);
-    return [r.x + x * (r.width - 1), r.y + y * (r.height - 1)];
-  };
-  switch (m.t) {
-    case 'm': injector.move(...toPx()); break;
-    case 'b':
-      if ('x' in m) injector.move(...toPx());
-      injector.button(m.b | 0, !!m.d);
-      break;
-    case 'w': injector.wheel(+m.y || 0, +m.x || 0); break;
-    case 'k': {
-      const entry = KEYMAP[m.c];
-      if (entry) injector.key(m.c, entry, !!m.d);
-      break;
-    }
-    case 'release': injector.releaseAll(); break;
-  }
-}
-
 async function handleCtl(str) {
   step('controle');
   if (!session) return;
@@ -538,7 +544,7 @@ async function handleCtl(str) {
     session.screens = await listScreens().catch(() => session.screens);
     const scr = session.screens.find((s) => s.sourceId === m.sourceId);
     if (scr) {
-      injector.releaseAll();
+      toInput({ t: 'release' });
       startCapture(scr, false);
       sendCtlToViewer({ t: 'screens', screens: publicScreens(), current: scr.sourceId });
     }
@@ -582,10 +588,10 @@ function fixLinuxInput() {
     p.on('exit', (code) => {
       if (code !== 0) return resolve({ ok: false, message: code === 126 ? 'Cancelado.' : `Falhou (código ${code}).` });
       setTimeout(() => {
-        injector.restart();
+        toInput({ t: 'restart' });
         setTimeout(() => {
           pushState();
-          const ok = (injector.status || '').startsWith('ok');
+          const ok = inputStatus.startsWith('ok');
           resolve({ ok, message: ok ? 'Controle liberado.' : 'Regra criada. Se ainda não funcionar, saia e entre de novo na sessão.' });
         }, 3000);
       }, 800);
@@ -742,7 +748,7 @@ function state() {
     recent: settings.recent,
     version: app.getVersion(),
     platform: process.platform,
-    inputStatus: injector.status || '',
+    inputStatus,
   };
 }
 function pushState() { mainWin?.webContents.send('hmd:state', state()); updateTray(); }
@@ -775,6 +781,7 @@ function createHostWindow() {
     show: false, width: 200, height: 100,
     webPreferences: webPrefs({ backgroundThrottling: false }),
   });
+  hostWin.webContents.on('did-finish-load', connectInputPort);
   hostWin.loadFile(path.join(__dirname, 'renderer', 'host.html'));
 }
 
@@ -883,7 +890,7 @@ function registerIpc() {
     node: process.versions.node,
     os: `${process.platform === 'win32' ? 'Windows' : process.platform === 'linux' ? 'Linux' : process.platform} ${os.release()} (${process.arch})`,
     session: process.env.XDG_SESSION_TYPE || '',
-    input: injector.status || '',
+    input: inputStatus,
     autoUpdate: updater.canAutoInstall(),
     logDir: LOG_DIR,
   }));
@@ -905,6 +912,11 @@ function registerIpc() {
   });
   // o "x" da faixa: some só até a sessão acabar (a bandeja continua mostrando quem controla)
   ipcMain.on('hmd:banner-hide', () => { bannerHidden = true; hideBanner(); });
+  ipcMain.on('hmd:banner-move', (_e, dx, dy) => {
+    if (!bannerWin || bannerWin.isDestroyed()) return;
+    const [x, y] = bannerWin.getPosition();
+    bannerWin.setPosition(Math.round(x + (+dx || 0)), Math.round(y + (+dy || 0)));
+  });
   ipcMain.handle('hmd:set-name', (_e, name) => {
     settings.name = String(name || '').trim().slice(0, 40) || undefined;
     saveSettings(); pushState(); return state();
@@ -985,7 +997,7 @@ function registerIpc() {
 
   // janela invisível do servidor
   ipcMain.on('hmd:host-signal', (_e, data, sid) => { if (session && sid === session.sid) session.send(data); });
-  ipcMain.on('hmd:host-input', (_e, str) => handleInput(str));
+  ipcMain.on('hmd:host-input', (_e, str) => toInput({ t: 'input', data: str })); // reserva: sem o canal direto
   ipcMain.on('hmd:host-ctl', (_e, str) => handleCtl(str));
   // 'disconnected' pode voltar sozinho (oscilação do Wi-Fi), mas se durar 15 s a sessão acaba:
   // esperar o 'failed' do WebRTC pode demorar muito e deixa o PC ocupado
@@ -1021,7 +1033,7 @@ function registerIpc() {
 // ---------------------------------------------------------------- inicialização
 app.on('second-instance', showMain);
 app.on('window-all-closed', (e) => e.preventDefault?.());
-app.on('before-quit', () => { app.isQuitting = true; injector.stop(); winHelper.stop(); stopVirtualDisplay(); });
+app.on('before-quit', () => { app.isQuitting = true; toInput({ t: 'stop' }); winHelper.stop(); stopVirtualDisplay(); });
 
 app.whenReady().then(() => {
   if (!gotLock) return;
@@ -1029,7 +1041,7 @@ app.whenReady().then(() => {
   if (env('HMD_TEST_PASSWORD')) settings.passwordKey = deriveKey(env('HMD_TEST_PASSWORD')).toString('hex');
   newCode();
   registerIpc();
-  injector.start();
+  startInputWorker();
   winHelper.start();
   startServer();
   startDiscovery();

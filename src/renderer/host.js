@@ -93,6 +93,14 @@ async function tuneSender(sender) {
   try { await sender.setParameters(p); } catch (e) { console.warn('setParameters', e); }
 }
 
+let inputPort = null;
+window.addEventListener('message', (e) => {
+  if (e.source === window && e.data === 'hmd:input-port' && e.ports[0]) {
+    try { inputPort?.close(); } catch {}
+    inputPort = e.ports[0];
+  }
+});
+
 async function start({ sourceId, width, height, audio, extras: nExtras = 0, sid: newSid }) {
   stop();
   sid = newSid;
@@ -104,7 +112,9 @@ async function start({ sourceId, width, height, audio, extras: nExtras = 0, sid:
   ctl = pc.createDataChannel('ctl', { ordered: true });
   ctl.onmessage = (e) => onCtl(e.data);
   const input = pc.createDataChannel('input', { ordered: true });
-  input.onmessage = (e) => api.send('hmd:host-input', e.data);
+  // direto para o processo do mouse/teclado, sem passar pelo principal (que o Windows pode prender
+  // enquanto um clique arrasta uma janela); sem o canal, vai pelo principal
+  input.onmessage = (e) => (inputPort ? inputPort.postMessage(e.data) : api.send('hmd:host-input', e.data));
 
   let s;
   try {
