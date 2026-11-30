@@ -6,7 +6,7 @@
 //   • cliente: lista os PCs da rede e abre janelas de visualização para controlá-los.
 const {
   app, BrowserWindow, ipcMain, desktopCapturer, screen, clipboard,
-  Tray, Menu, nativeImage, safeStorage, shell, utilityProcess, MessageChannelMain,
+  Tray, Menu, nativeImage, safeStorage, shell, utilityProcess, MessageChannelMain, WebContentsView,
 } = require('electron');
 const path = require('path');
 const os = require('os');
@@ -669,7 +669,7 @@ function pollClipboard() {
     if (!t || t.length > 1_000_000) return;
     lastLocalSentAt = Date.now();
     if (session) sendCtlToViewer({ t: 'clip', text: t });
-    for (const w of viewerWins.keys()) if (!w.isDestroyed()) w.webContents.send('hmd:clip-local', t);
+    for (const wc of viewers.keys()) if (!wc.isDestroyed()) wc.send('hmd:clip-local', t);
   }).finally(() => { polling = false; });
 }
 
@@ -725,7 +725,14 @@ let mainWin = null;
 let hostWin = null;
 let bannerWin = null;
 let tray = null;
-const viewerWins = new Map(); // BrowserWindow -> params
+// Sessões em que ESTE PC controla outros: cada uma é uma aba (WebContentsView com o viewer.html)
+// dentro de uma janela só. webContents da aba -> { params, view, title, state }
+const viewers = new Map();
+let tabsWin = null;
+let tabOrder = []; // webContents na ordem das abas
+let activeTab = null;
+const MAX_TABS = 10;
+const TABBAR_H = 38;
 
 const iconPath = path.join(__dirname, '..', 'assets', 'icon.png');
 const webPrefs = (extra = {}) => ({
@@ -785,17 +792,96 @@ function createHostWindow() {
   hostWin.loadFile(path.join(__dirname, 'renderer', 'host.html'));
 }
 
-function openViewer(params) {
-  const win = new BrowserWindow({
-    width: 1280, height: 800, minWidth: 480, minHeight: 320,
-    backgroundColor: '#05060a', title: `Hyperdesk — ${params.name || params.host}`, icon: iconPath,
+function ensureTabsWin() {
+  if (tabsWin && !tabsWin.isDestroyed()) return tabsWin;
+  tabsWin = new BrowserWindow({
+    width: 1280, height: 800 + TABBAR_H, minWidth: 480, minHeight: 320 + TABBAR_H,
+    backgroundColor: '#05060a', title: 'Hyperdesk — sessões', icon: iconPath,
     autoHideMenuBar: true,
-    webPreferences: webPrefs({ backgroundThrottling: false }),
+    webPreferences: webPrefs(),
   });
-  win.setMenu(null);
-  // "Espalhar telas": a janela do viewer abre extra.html com o nome "extra-<vaga>-<id do monitor>";
+  tabsWin.setMenu(null);
+  tabsWin.loadFile(path.join(__dirname, 'renderer', 'tabs.html'));
+  tabsWin.webContents.on('did-finish-load', pushTabs);
+  for (const ev of ['resize', 'enter-full-screen', 'leave-full-screen']) tabsWin.on(ev, layoutTabs);
+  tabsWin.on('close', (e) => {
+    // várias sessões abertas: confirma na própria barra de abas antes de desconectar todas
+    if (app.isQuitting || tabsWin.forceClose || tabOrder.length < 2) return;
+    e.preventDefault();
+    tabsWin.webContents.send('hmd:tabs-confirm-close', tabOrder.length);
+  });
+  tabsWin.on('closed', () => {
+    tabsWin = null;
+    for (const wc of [...tabOrder]) closeTab(wc);
+  });
+  return tabsWin;
+}
+
+function layoutTabs() {
+  if (!tabsWin || tabsWin.isDestroyed()) return;
+  const [w, h] = tabsWin.getContentSize();
+  const top = tabsWin.isFullScreen() ? 0 : TABBAR_H; // em tela cheia a barra some
+  for (const wc of tabOrder) {
+    const t = viewers.get(wc);
+    if (!t) continue;
+    t.view.setBounds({ x: 0, y: top, width: w, height: Math.max(0, h - top) });
+    t.view.setVisible(wc === activeTab);
+  }
+}
+
+function pushTabs() {
+  if (!tabsWin || tabsWin.isDestroyed()) return;
+  const active = viewers.get(activeTab);
+  tabsWin.setTitle(active ? `Hyperdesk — ${active.title}` : 'Hyperdesk — sessões');
+  tabsWin.webContents.send('hmd:tabs', tabOrder.map((wc) => {
+    const t = viewers.get(wc);
+    return { id: wc.id, title: t.title, state: t.state, active: wc === activeTab };
+  }), MAX_TABS);
+}
+
+function activateTab(wc) {
+  if (!viewers.has(wc)) return;
+  activeTab = wc;
+  layoutTabs();
+  // a aba escondida pede ao outro PC para parar o vídeo e fica muda (volta ao ser mostrada)
+  for (const x of tabOrder) if (!x.isDestroyed()) x.send('hmd:tab-visible', x === wc);
+  if (!wc.isDestroyed()) wc.focus();
+  pushTabs();
+}
+
+function closeTab(wc) {
+  const t = viewers.get(wc);
+  if (!t) return;
+  viewers.delete(wc);
+  const idx = tabOrder.indexOf(wc);
+  tabOrder = tabOrder.filter((x) => x !== wc);
+  if (tabsWin && !tabsWin.isDestroyed()) { try { tabsWin.contentView.removeChildView(t.view); } catch {} }
+  if (!wc.isDestroyed()) wc.close(); // fecha a página: o WebRTC e a conexão caem junto
+  if (activeTab === wc) activeTab = null;
+  if (!tabsWin || tabsWin.isDestroyed()) return;
+  if (!tabOrder.length) { tabsWin.forceClose = true; tabsWin.close(); return; }
+  if (!activeTab) activateTab(tabOrder[Math.min(idx, tabOrder.length - 1)]);
+  else pushTabs();
+}
+
+function openViewer(params) {
+  // o mesmo PC já aberto: só mostra a aba dele
+  for (const [wc, t] of viewers) {
+    if (t.params.host === params.host && t.params.port === params.port) {
+      activateTab(wc);
+      tabsWin.show();
+      tabsWin.focus();
+      return;
+    }
+  }
+  if (viewers.size >= MAX_TABS) throw new Error(`Dá para controlar até ${MAX_TABS} PCs ao mesmo tempo. Feche uma aba antes.`);
+  const win = ensureTabsWin();
+  const view = new WebContentsView({ webPreferences: webPrefs({ backgroundThrottling: false }) });
+  view.setBackgroundColor('#05060a');
+  const wc = view.webContents;
+  // "Espalhar telas": a aba abre extra.html com o nome "extra-<vaga>-<id do monitor>";
   // ela nasce sem moldura em cima do monitor pedido e entra em tela cheia lá
-  win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+  wc.setWindowOpenHandler(({ url, frameName }) => {
     const mm = /^extra-(\d+)-(\d+)$/.exec(frameName || '');
     if (!mm || !url.endsWith('/extra.html')) return { action: 'deny' };
     const d = screen.getAllDisplays().find((x) => String(x.id) === mm[2]) || screen.getPrimaryDisplay();
@@ -808,15 +894,19 @@ function openViewer(params) {
       },
     };
   });
-  win.webContents.on('did-create-window', (child) => {
+  wc.on('did-create-window', (child) => {
     child.setMenu(null);
     child.once('ready-to-show', () => child.setFullScreen(true));
     setTimeout(() => { if (!child.isDestroyed()) child.setFullScreen(true); }, 400);
   });
-  viewerWins.set(win, { ...params, myName: myName() });
-  win.on('closed', () => viewerWins.delete(win));
-  win.loadFile(path.join(__dirname, 'renderer', 'viewer.html'));
-  return win;
+  wc.on('destroyed', () => closeTab(wc));
+  viewers.set(wc, { params: { ...params, myName: myName() }, view, title: params.name || params.host, state: 'connecting' });
+  tabOrder.push(wc);
+  win.contentView.addChildView(view);
+  wc.loadFile(path.join(__dirname, 'renderer', 'viewer.html'));
+  activateTab(wc);
+  win.show();
+  win.focus();
 }
 
 let bannerHidden = false; // a pessoa fechou a faixa nesta sessão
@@ -948,8 +1038,7 @@ function registerIpc() {
 
   // janela de visualização (este PC controlando outro)
   ipcMain.handle('hmd:viewer-ready', (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender);
-    const p = viewerWins.get(win);
+    const p = viewers.get(e.sender)?.params;
     if (!p) return null;
     return {
       ...p,
@@ -972,10 +1061,12 @@ function registerIpc() {
   });
   ipcMain.handle('hmd:forget-key', (_e, hostId) => { delete settings.savedKeys[hostId]; saveSettings(); });
   ipcMain.handle('hmd:viewer-connected', (e, info) => {
-    const win = BrowserWindow.fromWebContents(e.sender);
-    const p = viewerWins.get(win);
-    if (!p) return;
-    win.setTitle(`Hyperdesk — ${info.hostName || p.host}`);
+    const t = viewers.get(e.sender);
+    if (!t) return;
+    const p = t.params;
+    t.title = String(info.hostName || p.name || p.host).slice(0, 60);
+    t.state = 'ok';
+    pushTabs();
     settings.recent = [
       { host: p.host, port: p.port, name: info.hostName || p.name || p.host, hostId: info.hostId, at: Date.now() },
       ...settings.recent.filter((r) => !(r.host === p.host && r.port === p.port)),
@@ -983,15 +1074,38 @@ function registerIpc() {
     saveSettings(); pushState();
   });
   ipcMain.handle('hmd:viewer-displays', (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender);
-    const mine = win ? screen.getDisplayMatching(win.getBounds()).id : null;
+    const win = viewers.has(e.sender) ? tabsWin : BrowserWindow.fromWebContents(e.sender);
+    const mine = win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()).id : null;
     return { mine, displays: screen.getAllDisplays().map((d) => ({ id: d.id, bounds: d.bounds })) };
   });
   ipcMain.handle('hmd:viewer-fullscreen', (e, v) => {
-    const win = BrowserWindow.fromWebContents(e.sender);
+    const win = viewers.has(e.sender) ? tabsWin : BrowserWindow.fromWebContents(e.sender);
+    if (!win || win.isDestroyed()) return false;
     win.setFullScreen(typeof v === 'boolean' ? v : !win.isFullScreen());
     return win.isFullScreen();
   });
+  // abas: o viewer avisa o estado e pede para fechar/trocar; a barra de abas escolhe/fecha
+  const tabById = (id) => tabOrder.find((wc) => wc.id === id);
+  ipcMain.on('hmd:viewer-state', (e, st) => {
+    const t = viewers.get(e.sender);
+    if (t && ['connecting', 'ok', 'bad'].includes(st)) { t.state = st; pushTabs(); }
+  });
+  ipcMain.on('hmd:viewer-close', (e) => closeTab(e.sender));
+  ipcMain.on('hmd:tab-cycle', (e, dir) => {
+    if (tabOrder.length < 2) return;
+    const i = tabOrder.indexOf(e.sender);
+    if (i < 0) return;
+    activateTab(tabOrder[(i + (dir < 0 ? -1 : 1) + tabOrder.length) % tabOrder.length]);
+  });
+  ipcMain.on('hmd:tab-activate', (_e, id) => { const wc = tabById(id); if (wc) activateTab(wc); });
+  ipcMain.on('hmd:tab-close', (_e, id) => { const wc = tabById(id); if (wc) closeTab(wc); });
+  ipcMain.on('hmd:tabs-new', () => showMain());
+  ipcMain.on('hmd:tabs-close-all', () => {
+    if (!tabsWin || tabsWin.isDestroyed()) return;
+    tabsWin.forceClose = true;
+    tabsWin.close();
+  });
+  ipcMain.on('hmd:tabs-focus-active', () => { if (activeTab && !activeTab.isDestroyed()) activeTab.focus(); });
   ipcMain.on('hmd:viewer-clip', (_e, text) => { if (typeof text === 'string') setClipboardFromRemote(text); });
   ipcMain.on('hmd:log', (_e, ...a) => console.log('[viewer]', ...a));
 
@@ -1081,17 +1195,18 @@ app.whenReady().then(() => {
       if (mainWin) fs.writeFileSync(path.join(dir, 'main.png'), (await mainWin.webContents.capturePage()).toPNG());
       // HMD_VIEWER_JS: roda JS nas janelas do viewer antes do print (ex.: "toggleSpread()")
       if (env('HMD_VIEWER_JS')) {
-        for (const w of viewerWins.keys()) {
-          const r = await w.webContents.executeJavaScript(env('HMD_VIEWER_JS'), true).catch((e) => `erro: ${e.message}`);
+        for (const w of viewers.keys()) {
+          const r = await w.executeJavaScript(env('HMD_VIEWER_JS'), true).catch((e) => `erro: ${e.message}`);
           console.log('[snapshot] js do viewer:', JSON.stringify(r));
         }
         await new Promise((r) => setTimeout(r, 4000));
       }
       let i = 0;
-      for (const w of viewerWins.keys()) fs.writeFileSync(path.join(dir, `viewer${i++}.png`), (await w.webContents.capturePage()).toPNG());
+      for (const w of viewers.keys()) fs.writeFileSync(path.join(dir, `viewer${i++}.png`), (await w.capturePage()).toPNG());
+      if (tabsWin && !tabsWin.isDestroyed()) fs.writeFileSync(path.join(dir, 'tabs.png'), (await tabsWin.webContents.capturePage()).toPNG());
       let k = 0;
       for (const w of BrowserWindow.getAllWindows()) {
-        if (viewerWins.has(w) || w === mainWin || w === hostWin || w === bannerWin || !w.isVisible()) continue;
+        if (w === tabsWin || w === mainWin || w === hostWin || w === bannerWin || !w.isVisible()) continue;
         console.log('[snapshot] janela extra', k, JSON.stringify(w.getBounds()), 'tela cheia:', w.isFullScreen());
         fs.writeFileSync(path.join(dir, `extra${k++}.png`), (await w.webContents.capturePage()).toPNG());
       }
@@ -1100,7 +1215,10 @@ app.whenReady().then(() => {
   }
 
   if (env('HMD_AUTOCONNECT')) {
-    const [h, p] = env('HMD_AUTOCONNECT').split(':');
-    openViewer({ host: h, port: Number(p) || 47810, name: 'teste' });
+    // vários separados por vírgula: um por aba
+    for (const alvo of env('HMD_AUTOCONNECT').split(',')) {
+      const [h, p] = alvo.trim().split(':');
+      openViewer({ host: h, port: Number(p) || 47810, name: 'teste' });
+    }
   }
 });

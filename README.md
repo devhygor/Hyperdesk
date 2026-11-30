@@ -134,6 +134,12 @@ Na janela de controle, a barra no topo some sozinha. Encoste o mouse no alto da 
 
 A **seta local** vem ligada: a seta deste PC aparece por cima da imagem e anda sem atraso (a do outro PC vem dentro do vídeo). A barra mostra o **atraso estimado**; passe o mouse em cima para ver quanto vem do buffer, da decodificação e da rede.
 
+### Vários PCs ao mesmo tempo (abas)
+
+Cada PC que você conecta abre numa **aba** da mesma janela, até 10 ao mesmo tempo. Clique em **+** na barra de abas para conectar em mais um, e use o ✕ (ou o botão do meio do mouse) para desconectar daquele PC. `Ctrl+Alt+PageUp` / `Ctrl+Alt+PageDown` troca de aba sem tirar a mão do teclado. Os outros atalhos continuam indo para o PC remoto.
+
+Conectar de novo num PC que já está aberto só mostra a aba dele. As abas que não estão na frente ficam **mudas** e o PC delas **para de mandar vídeo** (economiza rede e processamento dos dois lados); ao voltar para a aba, a imagem volta na hora. Fechar a janela com várias abas pede confirmação. Em tela cheia, a barra de abas some.
+
 ### Vários monitores
 
 - **Espalhar telas** (`Ctrl+Alt+E`): se o outro PC tem duas telas ou mais e este PC também, cada tela do outro PC abre em tela cheia num monitor deste. O mouse passa de um monitor para o outro como se fosse um PC só. Clique em **Juntar telas** para voltar.
@@ -188,7 +194,7 @@ $env:HMD_PROFILE='a'; $env:HMD_TEST_PASSWORD='teste12345'; npx electron .
 $env:HMD_PROFILE='b'; $env:HMD_PORT='47820'; $env:HMD_AUTOCONNECT='127.0.0.1:47810'; $env:HMD_AUTOSECRET='teste12345'; $env:HMD_STATS_LOG='1'; npx electron .
 ```
 
-`HMD_SNAPSHOT=<pasta>` salva prints das janelas depois de 9 s (`HMD_SNAPSHOT_DELAY` muda o tempo). `HMD_VIEWER_JS` roda um JavaScript nas janelas do viewer antes do print, por exemplo `toggleSpread()`.
+`HMD_AUTOCONNECT` aceita vários PCs separados por vírgula (um por aba). `HMD_SNAPSHOT=<pasta>` salva prints das janelas depois de 9 s (`HMD_SNAPSHOT_DELAY` muda o tempo). `HMD_VIEWER_JS` roda um JavaScript nas janelas do viewer antes do print, por exemplo `toggleSpread()`.
 
 ### Lançar uma versão
 

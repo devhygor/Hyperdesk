@@ -66,12 +66,13 @@ function fail(text) {
   if (ended) return;
   ended = true;
   $('#dot').className = 'dot bad';
+  api.send('hmd:viewer-state', 'bad');
   releaseAll();
   status(text, { spinner: false, closable: true });
   try { pc?.close(); } catch {}
   try { ws?.close(); } catch {}
 }
-$('#statusClose').onclick = () => window.close();
+$('#statusClose').onclick = () => api.send('hmd:viewer-close');
 
 function askSecret() {
   $('#overlay').classList.remove('hidden');
@@ -83,7 +84,7 @@ function askSecret() {
   $('#secret').value = '';
   setTimeout(() => $('#secret').focus(), 30);
 }
-$('#authCancel').onclick = () => window.close();
+$('#authCancel').onclick = () => api.send('hmd:viewer-close');
 $('#authForm').onsubmit = async (e) => {
   e.preventDefault();
   const secret = $('#secret').value;
@@ -198,7 +199,11 @@ async function onOffer(sdp) {
   };
   pc.ondatachannel = (e) => {
     if (e.channel.label === 'input') input = e.channel;
-    if (e.channel.label === 'ctl') { ctl = e.channel; ctl.onmessage = onCtl; }
+    if (e.channel.label === 'ctl') {
+      ctl = e.channel;
+      ctl.onmessage = onCtl;
+      ctl.addEventListener('open', () => { pausedSent = null; applyTabVisibility(); });
+    }
     e.channel.onopen = maybeReady;
   };
   pc.onconnectionstatechange = () => {
@@ -286,11 +291,31 @@ $('#quality').onclick = (e) => {
   sendCtl({ t: 'quality', mode: quality });
   e.target.blur();
 };
+let userMuted = false;
 $('#audio').onclick = (e) => {
-  video.muted = !video.muted;
-  e.target.textContent = video.muted ? 'Som: mudo' : 'Som: ligado';
+  userMuted = !userMuted;
+  applyTabVisibility();
+  e.target.textContent = userMuted ? 'Som: mudo' : 'Som: ligado';
   e.target.blur();
 };
+
+// Aba escondida (outra sessão na frente): fica muda e pede ao outro PC para parar o vídeo (ele manda
+// imagem preta, quase sem banda); volta tudo ao ser mostrada. Com "Espalhar telas" aberto, as telas
+// extras continuam à vista, então não pausa.
+let tabVisible = true;
+let pausedSent = null;
+function applyTabVisibility() {
+  video.muted = userMuted || !tabVisible;
+  const pause = !tabVisible && !extraWins.size;
+  if (pause === pausedSent || ctl?.readyState !== 'open') return;
+  pausedSent = pause;
+  sendCtl({ t: 'pause', on: pause });
+}
+api.on('hmd:tab-visible', (v) => {
+  tabVisible = !!v;
+  if (!tabVisible) releaseAll();
+  applyTabVisibility();
+});
 // Seta local ligada por padrão: ela anda na hora. A seta do outro PC vem dentro do vídeo e chega
 // sempre com o atraso da transmissão inteira, e é isso que mais dá a sensação de "lag".
 function setLocalCursor(on) {
@@ -308,7 +333,7 @@ $('#cursor').onclick = (e) => {
 };
 $('#spread').onclick = (e) => { releaseAll(); toggleSpread(); e.target.blur(); };
 $('#fs').onclick = async (e) => { await api.invoke('hmd:viewer-fullscreen'); e.target.blur(); };
-$('#close').onclick = () => window.close();
+$('#close').onclick = () => api.send('hmd:viewer-close');
 $('#keysBtn').onclick = (e) => { $('#keys').classList.toggle('open'); e.stopPropagation(); };
 document.addEventListener('click', () => $('#keys').classList.remove('open'));
 for (const b of document.querySelectorAll('[data-combo]')) {
@@ -397,6 +422,13 @@ function attachInput(win, st, vid, screenId) {
       return;
     }
     if (e.ctrlKey && e.altKey && e.code === 'KeyE') { e.preventDefault(); releaseAll(); toggleSpread(); return; }
+    // trocar de aba (as outras combinações continuam indo para o outro PC)
+    if (e.ctrlKey && e.altKey && (e.code === 'PageUp' || e.code === 'PageDown')) {
+      e.preventDefault();
+      releaseAll();
+      api.send('hmd:tab-cycle', e.code === 'PageUp' ? -1 : 1);
+      return;
+    }
     e.preventDefault();
     pressedKeys.add(e.code);
     sendIn({ t: 'k', c: e.code, d: true }); // repetições também vão: o Windows não repete tecla injetada
@@ -563,7 +595,7 @@ function startStats() {
       ` · decodificador: ${v.decoderImplementation || '?'}${v.powerEfficientDecoder ? ' (placa de vídeo)' : ''}`;
     // no log: as 5 primeiras medições e, depois, a cada 30 s quando estiver ruim
     statsTick++;
-    const bad = delay > 60 || fps < 45 || dropped > 2;
+    const bad = !pausedSent && (delay > 60 || fps < 45 || dropped > 2);
     const now = Date.now();
     if (params.statsLog || statsTick <= 5 || (bad && now - lastLogged > 30_000)) {
       lastLogged = now;

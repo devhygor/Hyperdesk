@@ -211,11 +211,33 @@ async function setExtra({ slot, sourceId, width, height }) {
 function onCtl(data) {
   let m;
   try { m = JSON.parse(data); } catch { return; }
+  // a aba deste PC está escondida no outro lado: para de codificar e mandar a tela principal
+  // (encodings.active = false; ao voltar, o WebRTC pede um quadro-chave e a imagem volta na hora).
+  // As telas extras do "Espalhar telas" não são pausadas.
+  if (m.t === 'pause') {
+    setPaused(!!m.on);
+    return;
+  }
   if (m.t === 'quality' && videoSender?.track) {
     videoSender.track.contentHint = m.mode === 'detail' ? 'detail' : 'motion';
     return;
   }
   api.send('hmd:host-ctl', data);
+}
+
+let paused = false;
+async function setPaused(on) {
+  if (!videoSender || paused === on) return;
+  paused = on;
+  try {
+    const p = videoSender.getParameters();
+    if (!p.encodings?.length) return;
+    for (const e of p.encodings) e.active = !on;
+    await videoSender.setParameters(p);
+    api.send('hmd:log', on ? 'vídeo pausado (a aba deste PC está escondida no outro lado)' : 'vídeo retomado');
+  } catch (e) {
+    api.send('hmd:log', `pausar vídeo: ${e.message}`);
+  }
 }
 
 async function onSignal(m) {
@@ -230,6 +252,7 @@ async function onSignal(m) {
 }
 
 function stop() {
+  paused = false;
   try { stream?.getTracks().forEach((t) => t.stop()); } catch {}
   for (const x of extras) try { x.track?.stop(); } catch {}
   extras = [];

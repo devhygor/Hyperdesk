@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+  <title>Hyperdesk — sessões</title>
+  <link rel="stylesheet" href="tabs.css">
+</head>
+<body>
+  <nav id="strip" aria-label="Sessões abertas">
+    <div id="tabs" role="tablist"></div>
+    <button id="new" class="new" title="Conectar em outro PC">+</button>
+    <span id="count" class="count"></span>
+    <span class="hint">Ctrl+Alt+PgUp / PgDn troca de aba</span>
+  </nav>
+  <div id="confirm" class="confirm hidden" role="alertdialog" aria-labelledby="confirmText">
+    <span id="confirmText"></span>
+    <button id="confirmNo" class="ghost">Cancelar</button>
+    <button id="confirmYes" class="danger">Desconectar todos</button>
+  </div>
+  <script src="tabs.js"></script>
+</body>
+</html>
