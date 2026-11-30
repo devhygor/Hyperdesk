@@ -73,3 +73,9 @@ button.ghost { background: transparent; }
 .spinner { width: 28px; height: 28px; margin: 4px auto; border-radius: 50%; border: 3px solid rgba(255, 255, 255, .1);
   border-top-color: var(--accent); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+.admin-note {
+  position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 9; max-width: min(640px, 90vw);
+  padding: 8px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--warn);
+  color: var(--text); box-shadow: 0 10px 30px rgba(0, 0, 0, .45); pointer-events: none; text-align: center;
+}

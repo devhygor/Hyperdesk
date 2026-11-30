@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const dgram = require('dgram');
 const { WebSocketServer } = require('ws');
 const { Injector } = require('./input/injector');
+const { WinHelper } = require('./input/winhelper');
 const { KEYMAP } = require('./keymap');
 const updater = require('./updater');
 
@@ -142,6 +143,9 @@ function registerFail(ip) {
 
 // ---------------------------------------------------------------- servidor (este PC sendo controlado)
 const injector = new Injector();
+// Windows: área de transferência e vigia de janela de administrador num processo à parte
+const winHelper = new WinHelper({ onForeground: (on, name) => onAdminForeground(on, name) });
+const USE_HELPER = process.platform === 'win32';
 // último passo por onde o processo principal passou (o alarme de travamento mostra no log)
 let lastStep = '-';
 const step = (name) => { lastStep = `${name} às ${new Date().toISOString().slice(11, 19)}`; };
@@ -589,6 +593,20 @@ function fixLinuxInput() {
   });
 }
 
+// ---------------------------------------------------------------- janela de administrador em primeiro plano
+// O Windows descarta em silêncio o mouse/teclado enviados a uma janela de administrador (UIPI). Quem
+// controla recebe um aviso enquanto isso durar, senão parece que o Hyperdesk travou.
+const adminFg = { on: false, name: '' };
+function onAdminForeground(on, name) {
+  adminFg.on = on;
+  adminFg.name = name;
+  if (!session) return;
+  if (on) console.warn(`[servidor] janela de administrador em primeiro plano (${name}): o Windows bloqueia o controle remoto nela`);
+  sendCtlToViewer({ t: 'admin', on, name });
+}
+// repete enquanto durar (o canal pode abrir depois do aviso, e o viewer esconde se parar de receber)
+setInterval(() => { if (session && adminFg.on) sendCtlToViewer({ t: 'admin', on: true, name: adminFg.name }); }, 2000);
+
 const sendCtlToViewer =(m) => hostWin?.webContents.send('hmd:host', { type: 'ctl-send', data: JSON.stringify(m) });
 
 // ---------------------------------------------------------------- área de transferência (texto, nos dois sentidos)
@@ -620,12 +638,17 @@ function setClipboardFromRemote(text) {
     lastRemoteClip = text;
     if (isEcho) { console.log('[área de transferência] eco do outro PC ignorado'); return; }
     if (text === lastClip) return;
-    try { await clipboard.writeText(text); } catch (e) { console.error('[área de transferência]', e.message); }
+    if (USE_HELPER) await winHelper.write(text);
+    else try { await clipboard.writeText(text); } catch (e) { console.error('[área de transferência]', e.message); }
     lastClip = await readClipboard();
     if (lastClip !== text) console.warn('[área de transferência] não consegui gravar o texto recebido');
   });
 }
+// No Windows a leitura vai pelo ajudante: o clipboard do Electron 33 é síncrono e o Windows pode
+// segurá-lo por muitos segundos (o programa que copiou por último ocupado), travando o principal
+// inteiro, inclusive o mouse e o teclado de quem controla. Sem resposta a tempo, fica o valor antigo.
 async function readClipboard() {
+  if (USE_HELPER) return (await winHelper.read()) ?? lastClip;
   try { return String((await clipboard.readText()) ?? ''); } catch { return lastClip; }
 }
 function pollClipboard() {
@@ -998,7 +1021,7 @@ function registerIpc() {
 // ---------------------------------------------------------------- inicialização
 app.on('second-instance', showMain);
 app.on('window-all-closed', (e) => e.preventDefault?.());
-app.on('before-quit', () => { app.isQuitting = true; injector.stop(); stopVirtualDisplay(); });
+app.on('before-quit', () => { app.isQuitting = true; injector.stop(); winHelper.stop(); stopVirtualDisplay(); });
 
 app.whenReady().then(() => {
   if (!gotLock) return;
@@ -1007,6 +1030,7 @@ app.whenReady().then(() => {
   newCode();
   registerIpc();
   injector.start();
+  winHelper.start();
   startServer();
   startDiscovery();
   setupDisplayMediaHandler();

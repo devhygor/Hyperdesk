@@ -242,8 +242,22 @@ function onCtl(e) {
     clearTimeout(virtualTimer);
     spreadNote(`Não deu para criar a 2ª tela no outro PC: ${m.error || 'erro desconhecido'}`);
   }
+  if (m.t === 'admin') showAdminNote(!!m.on, String(m.name || ''));
   // Linux: a pessoa pode escolher outra tela no portal; o outro lado avisa qual ficou em cada vaga
   if (m.t === 'extra-screen') { const x = extraWins.get(m.slot); if (x) x.sourceId = m.sourceId; }
+}
+// o outro PC avisa (e repete a cada 2 s) quando a janela da frente é de administrador: o Windows
+// descarta o mouse e o teclado enviados a ela, então aqui parece que travou
+let adminTimer = null;
+function showAdminNote(on, name) {
+  const el = $('#adminNote');
+  clearTimeout(adminTimer);
+  if (!on) { el.classList.add('hidden'); return; }
+  const prog = name && name !== '?' ? `«${name}»` : 'uma janela';
+  el.textContent = `No outro PC, ${prog} está aberta como administrador e o Windows não deixa o Hyperdesk ` +
+    'controlá-la. Clique em outra janela para continuar, ou use essa janela direto no outro PC.';
+  el.classList.remove('hidden');
+  adminTimer = setTimeout(() => el.classList.add('hidden'), 5000);
 }
 api.on('hmd:clip-local', (text) => sendCtl({ t: 'clip', text }));
 
