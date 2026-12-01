@@ -1,0 +1,70 @@
+name: Medir fps no Windows
+
+# Compara a captura de tela em duas versões do Electron no mesmo PC Windows do GitHub:
+# abre dois Hyperdesk (um controla o outro pelo 127.0.0.1) e tira do log os fps de captura e de
+# recebimento. É uma máquina virtual sem placa de vídeo: os números servem para comparar as
+# versões entre si, não para dizer quanto dá num PC de verdade.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/fps-windows.yml']
+
+jobs:
+  medir:
+    strategy:
+      fail-fast: false
+      matrix:
+        electron: ['33.4.11', '45.5.0']
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Usar o Electron ${{ matrix.electron }}
+        run: npm install --no-save electron@${{ matrix.electron }}
+      - name: Dois Hyperdesk, um controlando o outro, por 90 s
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "Tela: $($b.Width)x$($b.Height)"
+          $exe = Resolve-Path node_modules\electron\dist\electron.exe
+          & $exe --version
+
+          $env:HMD_PROFILE = 'a'; $env:HMD_TEST_PASSWORD = 'teste12345'
+          $a = Start-Process $exe -ArgumentList '.' -PassThru
+          Start-Sleep 8
+          Remove-Item Env:HMD_TEST_PASSWORD
+          $env:HMD_PROFILE = 'b'; $env:HMD_PORT = '47820'; $env:HMD_AUTOCONNECT = '127.0.0.1:47810'
+          $env:HMD_AUTOSECRET = 'teste12345'; $env:HMD_STATS_LOG = '1'
+          $v = Start-Process $exe -ArgumentList '.' -PassThru
+
+          # movimento na tela (além do "espelho" do viewer mostrando a própria tela)
+          $fim = (Get-Date).AddSeconds(90); $i = 0
+          while ((Get-Date) -lt $fim) {
+            $i++
+            $x = [int](($b.Width / 2) + ($b.Width / 3) * [math]::Cos($i / 10))
+            $y = [int](($b.Height / 2) + ($b.Height / 3) * [math]::Sin($i / 10))
+            [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
+            Start-Sleep -Milliseconds 16
+          }
+          Get-Process electron -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+
+          $la = Join-Path $env:APPDATA 'Hyperdesk-a\logs\hyperdesk.log'
+          $lb = Join-Path $env:APPDATA 'Hyperdesk-b\logs\hyperdesk.log'
+          Write-Host "`n===== Electron ${{ matrix.electron }}: quem é controlado (envio) ====="
+          if (Test-Path $la) { Select-String -Path $la -Pattern 'iniciando|envio:|capturando|captura:|webrtc|ERRO|travou' | ForEach-Object { $_.Line } }
+          Write-Host "`n===== Electron ${{ matrix.electron }}: quem controla (recebendo) ====="
+          if (Test-Path $lb) { Select-String -Path $lb -Pattern 'iniciando|recebendo|ERRO' | ForEach-Object { $_.Line } }
+          New-Item -ItemType Directory -Force logs | Out-Null
+          if (Test-Path $la) { Copy-Item $la logs\controlado.log }
+          if (Test-Path $lb) { Copy-Item $lb logs\controlador.log }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fps-electron-${{ matrix.electron }}
+          path: logs/
