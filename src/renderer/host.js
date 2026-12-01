@@ -18,7 +18,7 @@ const IS_LINUX = navigator.userAgent.includes('Linux');
 
 // Captura pelo getDisplayMedia: o main escolhe a tela no setDisplayMediaRequestHandler (no Wayland,
 // abre o portal do sistema). O caminho antigo (getUserMedia + chromeMediaSourceId) derrubava o app no
-// Wayland e, no Electron 44, ficava preso em ~38 fps no Windows; ele fica só de reserva no Windows.
+// Wayland e, do Electron 38 em diante, ficava preso em ~38 fps no Windows; ele fica só de reserva no Windows.
 async function capture(sourceId, width, height, audio, slot = 0) {
   try {
     const s = await navigator.mediaDevices.getDisplayMedia({
