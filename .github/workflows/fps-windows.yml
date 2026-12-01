@@ -24,7 +24,9 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Usar o Electron ${{ matrix.electron }}
-        run: npm install --no-save electron@${{ matrix.electron }}
+        run: |
+          npm install --no-save electron@${{ matrix.electron }}
+          node node_modules/electron/install.js
       - name: Dois Hyperdesk, um controlando o outro, por 90 s
         shell: pwsh
         run: |
