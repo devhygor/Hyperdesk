@@ -4,10 +4,9 @@ name: Medir fps no Windows
 # abre dois Hyperdesk (um controla o outro pelo 127.0.0.1) e tira do log os fps de captura e de
 # recebimento. É uma máquina virtual sem placa de vídeo: os números servem para comparar as
 # versões entre si, não para dizer quanto dá num PC de verdade.
+# Rodar: aba Actions → "Medir fps no Windows" → Run workflow.
 on:
   workflow_dispatch:
-  push:
-    paths: ['.github/workflows/fps-windows.yml']
 
 jobs:
   medir:
