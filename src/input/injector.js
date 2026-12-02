@@ -11,6 +11,12 @@ class Injector {
     this.queue = [];
     this.keysDown = new Map(); // code -> keymap entry
     this.buttonsDown = new Set();
+    // O que foi de fato entregue ao processo e ainda está apertado no sistema: id -> linha que solta.
+    // Se o processo morre, isso vira "órfão": continua apertado no sistema sem ninguém para soltar,
+    // e soltar é a primeira coisa que o próximo processo faz ao ficar pronto.
+    this.held = new Map();
+    this.orphans = new Map();
+    this.retries = 0;
   }
 
   start() {
@@ -38,8 +44,12 @@ class Injector {
       const m = out.match(/^ready ?(.*)$/m);
       if (!this.ready && m) {
         this.ready = true;
+        this.retries = 0;
         this.status = `ok ${m[1]}`.trim();
         console.log('[injetor]', this.status);
+        if (this.orphans.size) console.warn('[injetor] soltando o que o processo anterior deixou apertado:', this.orphans.size);
+        for (const l of this.orphans.values()) this.proc.stdin.write(l + '\n');
+        this.orphans.clear();
         for (const l of this.queue) this.proc.stdin.write(l + '\n');
         this.queue = [];
       }
@@ -52,19 +62,42 @@ class Injector {
       if (this.proc !== proc) return; // já foi substituído por um novo (restart)
       this.proc = null;
       this.ready = false;
+      this.orphan();
+      // morreu com algo apertado: reabre sozinho para soltar (sem isso só reabriria no próximo
+      // comando, que pode nunca vir se a sessão acabou). Poucas tentativas, para não virar laço.
+      if (this.orphans.size && this.retries < 5) {
+        this.retries++;
+        const t = setTimeout(() => { if (!this.proc) this.start(); }, 1000 * this.retries);
+        if (t.unref) t.unref();
+      }
     });
+  }
+
+  // o processo acabou: o que ele segurava continua apertado no sistema até alguém soltar
+  orphan() {
+    for (const [id, l] of this.held) this.orphans.set(id, l);
+    this.held.clear();
+    this.keysDown.clear();
+    this.buttonsDown.clear();
   }
 
   write(line) {
     // se o processo morreu, tenta de novo no máximo a cada 10 s (evita laço se o python3 não existir)
     if (!this.proc && Date.now() - (this.lastStart || 0) > 10_000) this.start();
-    if (!this.proc) return;
+    if (!this.proc) return false;
     if (!this.ready) {
       this.queue.push(line);
       if (this.queue.length > 500) this.queue.shift();
-      return;
+      return true;
     }
     this.proc.stdin.write(line + '\n');
+    return true;
+  }
+
+  // anota o que ficou apertado no sistema (só o que chegou a ser entregue ao processo)
+  track(id, down, sent, releaseLine) {
+    if (!sent) return;
+    if (down) this.held.set(id, releaseLine); else this.held.delete(id);
   }
 
   move(x, y) { this.write(`M ${Math.round(x)} ${Math.round(y)}`); }
@@ -74,7 +107,7 @@ class Injector {
 
   button(b, down) {
     if (down) this.buttonsDown.add(b); else this.buttonsDown.delete(b);
-    this.write(`B ${b} ${down ? 1 : 0}`);
+    this.track(`b${b}`, down, this.write(`B ${b} ${down ? 1 : 0}`), `B ${b} 0`);
   }
 
   wheel(dy, dx) {
@@ -85,8 +118,8 @@ class Injector {
   key(code, entry, down) {
     if (down) this.keysDown.set(code, entry); else this.keysDown.delete(code);
     const [scan, ext, vk] = entry;
-    if (vk) this.write(`V ${vk} ${down ? 1 : 0}`);
-    else this.write(`K ${scan} ${ext ? 1 : 0} ${down ? 1 : 0}`);
+    const line = (d) => (vk ? `V ${vk} ${d}` : `K ${scan} ${ext ? 1 : 0} ${d}`);
+    this.track(`k${code}`, down, this.write(line(down ? 1 : 0)), line(0));
   }
 
   // solta tudo que ficou apertado (queda de conexão no meio de um Ctrl, por exemplo)
@@ -99,6 +132,8 @@ class Injector {
     if (this.proc) { try { this.proc.kill(); } catch {} }
     this.proc = null;
     this.ready = false;
+    this.queue = [];
+    this.orphan();
   }
 
   // reabre o processo (ex.: depois de liberar o /dev/uinput no Linux)
