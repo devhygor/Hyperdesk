@@ -402,7 +402,7 @@ function onCaptured({ width, height, label, slot, sourceId }) {
 // Responde ao getDisplayMedia da janela invisível.
 //   • Windows: entrega a tela pedida (pendingCapture) e, na primeira captura, o som do sistema;
 //   • Linux: no Wayland a chamada abre o portal do sistema e a pessoa escolhe a tela.
-// O caminho antigo (getUserMedia + chromeMediaSourceId) ficava preso em ~38 fps no Electron 44 e
+// O caminho antigo (getUserMedia + chromeMediaSourceId) ficava preso em ~38 fps nas versões novas do Electron e
 // derrubava o app no Wayland.
 let pendingCapture = null;
 
@@ -616,7 +616,7 @@ setInterval(() => { if (session && adminFg.on) sendCtlToViewer({ t: 'admin', on:
 const sendCtlToViewer =(m) => hostWin?.webContents.send('hmd:host', { type: 'ctl-send', data: JSON.stringify(m) });
 
 // ---------------------------------------------------------------- área de transferência (texto, nos dois sentidos)
-// No Electron 44 o clipboard do processo principal ficou assíncrono (readText/writeText devolvem
+// No Electron 44+ o clipboard do processo principal ficou assíncrono (readText/writeText devolvem
 // Promise); com await funciona também nas versões antigas, que devolviam o valor direto.
 //
 // Evita o laço "a cópia daqui volta a ser a de lá": se o outro PC não conseguir gravar o que
@@ -650,8 +650,8 @@ function setClipboardFromRemote(text) {
     if (lastClip !== text) console.warn('[área de transferência] não consegui gravar o texto recebido');
   });
 }
-// No Windows a leitura vai pelo ajudante: o clipboard do Electron 33 é síncrono e o Windows pode
-// segurá-lo por muitos segundos (o programa que copiou por último ocupado), travando o principal
+// No Windows a leitura vai pelo ajudante: o Windows pode segurar a área de transferência por muitos
+// segundos (o programa que copiou por último ocupado), travando o principal
 // inteiro, inclusive o mouse e o teclado de quem controla. Sem resposta a tempo, fica o valor antigo.
 async function readClipboard() {
   if (USE_HELPER) return (await winHelper.read()) ?? lastClip;

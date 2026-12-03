@@ -24,7 +24,7 @@
     "ws": "^8.23.0"
   },
   "devDependencies": {
-    "electron": "^33.4.11",
+    "electron": "45.5.0",
     "electron-builder": "^26.18.0"
   },
   "build": {
@@ -84,6 +84,6 @@
     }
   },
   "allowScripts": {
-    "electron@44.11.5": true
+    "electron@45.5.0": true
   }
 }
