@@ -88,7 +88,13 @@ function preferH264(transceiver) {
   try { transceiver.setCodecPreferences(sorted); } catch (e) { api.send('hmd:log', 'setCodecPreferences falhou', e.message); }
 }
 
-async function tuneSender(sender) {
+// setParameters no mesmo sender não pode correr em paralelo (o segundo é recusado por usar
+// parâmetros velhos): toda mudança passa por esta fila
+let paramChain = Promise.resolve();
+const withParams = (fn) => (paramChain = paramChain.then(fn, fn));
+
+function tuneSender(sender) { return withParams(() => tuneSenderNow(sender)); }
+async function tuneSenderNow(sender) {
   const p = sender.getParameters();
   if (!p.encodings || !p.encodings.length) p.encodings = [{}];
   p.encodings[0].maxBitrate = MAX_BITRATE;
@@ -172,10 +178,12 @@ let statsCount = 0;
 function startSenderStats() {
   clearInterval(statsTimer);
   statsCount = 0;
+  const myPc = pc;
   statsTimer = setInterval(async () => {
     if (!pc || !videoSender) return clearInterval(statsTimer);
     // só a tela principal: as vagas extras do "Espalhar telas" também são vídeo
     const st = await videoSender.getStats();
+    if (pc !== myPc) return; // a sessão mudou enquanto esperava
     let out = null, src = null;
     st.forEach((r) => {
       if (r.type === 'outbound-rtp' && r.kind === 'video') out = r;
@@ -249,11 +257,13 @@ function onCtl(data) {
     quality = m.mode === 'detail' ? 'detail' : 'motion';
     videoSender.track.contentHint = quality;
     for (const x of [videoSender, ...extras.map((e) => e.sender)]) {
-      try {
-        const p = x.getParameters();
-        p.degradationPreference = degradation();
-        x.setParameters(p).catch(() => {});
-      } catch {}
+      withParams(async () => {
+        try {
+          const p = x.getParameters();
+          p.degradationPreference = degradation();
+          await x.setParameters(p);
+        } catch (e) { api.send('hmd:log', `modo de qualidade: ${e.message}`); }
+      });
     }
     return;
   }
@@ -261,14 +271,15 @@ function onCtl(data) {
 }
 
 let paused = false;
-async function setPaused(on) {
+function setPaused(on) { return withParams(() => setPausedNow(on)); }
+async function setPausedNow(on) {
   if (!videoSender || paused === on) return;
-  paused = on;
   try {
     const p = videoSender.getParameters();
     if (!p.encodings?.length) return;
     for (const e of p.encodings) e.active = !on;
     await videoSender.setParameters(p);
+    paused = on; // só depois de aplicado: se falhar, o próximo pedido tenta de novo
     api.send('hmd:log', on ? 'vídeo pausado (a aba deste PC está escondida no outro lado)' : 'vídeo retomado');
   } catch (e) {
     api.send('hmd:log', `pausar vídeo: ${e.message}`);

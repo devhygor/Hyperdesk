@@ -53,15 +53,21 @@ const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
 // Toda mensagem de mouse/teclado leva um número de sequência ("q"): o outro lado descarta movimento
 // que chegar depois de um mais novo (o canal de movimento não garante ordem).
 let seq = 0;
-const sendIn = (o) => { if (input?.readyState === 'open') { o.q = ++seq; input.send(JSON.stringify(o)); } };
+const sendIn = (o) => {
+  if (input?.readyState !== 'open') return;
+  // movimento ainda guardado sai antes (roda e teclado agem onde a seta está)
+  if (pendingMove) { const p = pendingMove; pendingMove = null; sendMove(p, true); }
+  o.q = ++seq;
+  input.send(JSON.stringify(o));
+};
 // Movimento: vai pelo canal rápido quando existe. Se a rede estiver engasgada (muita coisa esperando
 // para sair), guarda só a posição mais recente em vez de empilhar todas e a seta "correr atrás" depois.
 let pendingMove = null;
 let moveTimer = null;
-function sendMove(o) {
+function sendMove(o, force) {
   const ch = moveCh?.readyState === 'open' ? moveCh : input;
   if (ch?.readyState !== 'open') return;
-  if (ch.bufferedAmount > 4096) {
+  if (!force && ch.bufferedAmount > 4096) {
     pendingMove = o;
     if (!moveTimer) moveTimer = setTimeout(() => { moveTimer = null; const p = pendingMove; pendingMove = null; if (p) sendMove(p); }, 8);
     return;
@@ -415,7 +421,7 @@ function attachInput(win, st, vid, screenId) {
     const p = videoPoint(e, true, st, vid);
     if (!p) return;
     pressedButtons.add(e.button);
-    pendingMove = null; // o clique já leva a posição
+    pendingMove = null; // o clique já leva a posição (e é mais novo)
     sendIn(tag({ t: 'b', b: e.button, d: true, x: p.x, y: p.y }));
   });
   win.addEventListener('mouseup', (e) => {

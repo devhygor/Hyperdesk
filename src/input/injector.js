@@ -86,6 +86,8 @@ class Injector {
     if (!this.proc && Date.now() - (this.lastStart || 0) > 10_000) this.start();
     if (!this.proc) return false;
     if (!this.ready) {
+      // ainda subindo: de movimentos seguidos na fila só vale o último
+      if (line[0] === 'M' && this.queue.length && this.queue[this.queue.length - 1][0] === 'M') this.queue.pop();
       this.queue.push(line);
       if (this.queue.length > 500) this.queue.shift();
       return true;
@@ -110,6 +112,8 @@ class Injector {
     this.moveScheduled = true;
     setImmediate(() => this.flushMove());
   }
+
+  cancelMove() { this.nextMove = null; }
 
   flushMove(force) {
     if (!this.nextMove) { this.moveScheduled = false; return; }
