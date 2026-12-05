@@ -182,7 +182,7 @@ function sendInputSession() {
   toInput({
     t: 'session',
     session: session?.current
-      ? { screens: session.screens.map(({ sourceId, rect }) => ({ sourceId, rect })), current: session.current.sourceId }
+      ? { sid: session.sid, screens: session.screens.map(({ sourceId, rect }) => ({ sourceId, rect })), current: session.current.sourceId }
       : null,
   });
 }
