@@ -134,6 +134,8 @@ Na janela de controle, a barra no topo some sozinha. Encoste o mouse no alto da 
 
 A **seta local** vem ligada: a seta deste PC aparece por cima da imagem e anda sem atraso (a do outro PC vem dentro do vídeo). A barra mostra o **atraso estimado**; passe o mouse em cima para ver quanto vem do buffer, da decodificação e da rede.
 
+Se o outro PC não estiver dando conta, a barra aparece sozinha com um aviso: **⚠ CPU do outro PC no limite** (ele está codificando o vídeo pelo processador, comum em notebook, principalmente na bateria ou no modo economia) ou **⚠ rede lenta** (Wi-Fi fraco ou ocupado). No modo **Fluidez** o vídeo baixa um pouco a resolução nessas horas para continuar rápido; no modo **Nitidez** ele segura a resolução e perde quadros.
+
 ### Vários PCs ao mesmo tempo (abas)
 
 Cada PC que você conecta abre numa **aba** da mesma janela, até 10 ao mesmo tempo. Clique em **+** na barra de abas para conectar em mais um, e use o ✕ (ou o botão do meio do mouse) para desconectar daquele PC. `Ctrl+Alt+PageUp` / `Ctrl+Alt+PageDown` troca de aba sem tirar a mão do teclado. Os outros atalhos continuam indo para o PC remoto.

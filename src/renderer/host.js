@@ -14,6 +14,13 @@ let extras = []; // [{ sender, track }]
 
 const MAX_BITRATE = 30_000_000;
 
+// O que ceder quando falta rede ou CPU para mandar tudo. "maintain-resolution" (o que era usado sempre)
+// mantém a resolução cheia e derruba os quadros: num notebook sem codificador de vídeo na placa, ou no
+// Wi-Fi, o vídeo virava "slide show" e cada quadro chegava atrasado. No modo Fluidez cede um pouco de
+// cada (balanced); no modo Nitidez continua segurando a resolução, para ler texto.
+let quality = 'motion';
+const degradation = () => (quality === 'detail' ? 'maintain-resolution' : 'balanced');
+
 const IS_LINUX = navigator.userAgent.includes('Linux');
 
 // Captura pelo getDisplayMedia: o main escolhe a tela no setDisplayMediaRequestHandler (no Wayland,
@@ -81,7 +88,13 @@ function preferH264(transceiver) {
   try { transceiver.setCodecPreferences(sorted); } catch (e) { api.send('hmd:log', 'setCodecPreferences falhou', e.message); }
 }
 
-async function tuneSender(sender) {
+// setParameters no mesmo sender não pode correr em paralelo (o segundo é recusado por usar
+// parâmetros velhos): toda mudança passa por esta fila
+let paramChain = Promise.resolve();
+const withParams = (fn) => (paramChain = paramChain.then(fn, fn));
+
+function tuneSender(sender) { return withParams(() => tuneSenderNow(sender)); }
+async function tuneSenderNow(sender) {
   const p = sender.getParameters();
   if (!p.encodings || !p.encodings.length) p.encodings = [{}];
   p.encodings[0].maxBitrate = MAX_BITRATE;
@@ -89,7 +102,7 @@ async function tuneSender(sender) {
   p.encodings[0].priority = 'high';
   p.encodings[0].networkPriority = 'high';
   p.encodings[0].scaleResolutionDownBy = 1;
-  p.degradationPreference = 'maintain-resolution';
+  p.degradationPreference = degradation();
   try { await sender.setParameters(p); } catch (e) { console.warn('setParameters', e); }
 }
 
@@ -114,7 +127,15 @@ async function start({ sourceId, width, height, audio, extras: nExtras = 0, sid:
   const input = pc.createDataChannel('input', { ordered: true });
   // direto para o processo do mouse/teclado, sem passar pelo principal (que o Windows pode prender
   // enquanto um clique arrasta uma janela); sem o canal, vai pelo principal
-  input.onmessage = (e) => (inputPort ? inputPort.postMessage(e.data) : api.send('hmd:host-input', e.data));
+  const toInjector = (e) => (inputPort ? inputPort.postMessage(e.data) : api.send('hmd:host-input', e.data));
+  input.onmessage = toInjector;
+  // Movimento do mouse num canal à parte, sem ordem e sem reenvio. No canal "input" (confiável e em
+  // ordem), um pacote perdido no Wi-Fi segura todos os seguintes até ser reenviado: a seta parava e
+  // depois corria de uma vez. Aqui um movimento perdido não faz falta (o próximo já leva a posição
+  // nova) e os atrasados são descartados pelo número de sequência no processo do mouse.
+  // Cliques, roda e teclado continuam no "input". Um viewer antigo simplesmente não usa este canal.
+  const move = pc.createDataChannel('move', { ordered: false, maxRetransmits: 0 });
+  move.onmessage = toInjector;
 
   let s;
   try {
@@ -157,22 +178,36 @@ let statsCount = 0;
 function startSenderStats() {
   clearInterval(statsTimer);
   statsCount = 0;
+  const myPc = pc;
   statsTimer = setInterval(async () => {
     if (!pc || !videoSender) return clearInterval(statsTimer);
     // só a tela principal: as vagas extras do "Espalhar telas" também são vídeo
     const st = await videoSender.getStats();
+    if (pc !== myPc) return; // a sessão mudou enquanto esperava
     let out = null, src = null;
     st.forEach((r) => {
       if (r.type === 'outbound-rtp' && r.kind === 'video') out = r;
       if (r.type === 'media-source' && r.kind === 'video') src = r;
     });
     if (!out) return;
+    // conta para o outro lado o que está segurando o vídeo daqui (aparece na barra de quem controla)
+    if (ctl?.readyState === 'open') {
+      try {
+        ctl.send(JSON.stringify({
+          t: 'sstats', reason: out.qualityLimitationReason || 'none',
+          fps: Math.round(out.framesPerSecond || 0), cap: Math.round(src?.framesPerSecond || 0),
+          enc: out.encoderImplementation || '', hw: !!out.powerEfficientEncoder,
+        }));
+      } catch {}
+    }
     statsCount++;
-    if (statsCount > 3 && (!out.qualityLimitationReason || out.qualityLimitationReason === 'none')) return;
+    // no log: as 3 primeiras e, com limitação, uma a cada 10 s
+    const limited = out.qualityLimitationReason && out.qualityLimitationReason !== 'none';
+    if (statsCount > 3 && (!limited || statsCount % 5)) return;
     api.send('hmd:log', `envio: captura ${Math.round(src?.framesPerSecond || 0)} fps → enviado ${Math.round(out.framesPerSecond || 0)} fps ` +
       `${out.frameWidth}x${out.frameHeight} · limite: ${out.qualityLimitationReason || '-'} · codificador: ${out.encoderImplementation || '?'}` +
       `${out.powerEfficientEncoder ? ' (hardware)' : ''}`);
-  }, 5000);
+  }, 2000);
 }
 
 async function switchScreen({ sourceId, width, height }) {
@@ -219,21 +254,32 @@ function onCtl(data) {
     return;
   }
   if (m.t === 'quality' && videoSender?.track) {
-    videoSender.track.contentHint = m.mode === 'detail' ? 'detail' : 'motion';
+    quality = m.mode === 'detail' ? 'detail' : 'motion';
+    videoSender.track.contentHint = quality;
+    for (const x of [videoSender, ...extras.map((e) => e.sender)]) {
+      withParams(async () => {
+        try {
+          const p = x.getParameters();
+          p.degradationPreference = degradation();
+          await x.setParameters(p);
+        } catch (e) { api.send('hmd:log', `modo de qualidade: ${e.message}`); }
+      });
+    }
     return;
   }
   api.send('hmd:host-ctl', data);
 }
 
 let paused = false;
-async function setPaused(on) {
+function setPaused(on) { return withParams(() => setPausedNow(on)); }
+async function setPausedNow(on) {
   if (!videoSender || paused === on) return;
-  paused = on;
   try {
     const p = videoSender.getParameters();
     if (!p.encodings?.length) return;
     for (const e of p.encodings) e.active = !on;
     await videoSender.setParameters(p);
+    paused = on; // só depois de aplicado: se falhar, o próximo pedido tenta de novo
     api.send('hmd:log', on ? 'vídeo pausado (a aba deste PC está escondida no outro lado)' : 'vídeo retomado');
   } catch (e) {
     api.send('hmd:log', `pausar vídeo: ${e.message}`);
@@ -253,6 +299,8 @@ async function onSignal(m) {
 
 function stop() {
   paused = false;
+  quality = 'motion';
+  clearInterval(statsTimer);
   try { stream?.getTracks().forEach((t) => t.stop()); } catch {}
   for (const x of extras) try { x.track?.stop(); } catch {}
   extras = [];

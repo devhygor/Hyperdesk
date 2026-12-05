@@ -9,6 +9,7 @@ let params = null;
 let ws = null;
 let pc = null;
 let input = null;
+let moveCh = null; // canal sem ordem e sem reenvio, só para o movimento do mouse (outro PC numa versão antiga não tem)
 let ctl = null;
 let hostInfo = null;
 let ended = false;
@@ -49,7 +50,32 @@ async function sendProof(key) {
   send({ type: 'auth', proof: hex(new Uint8Array(sig)), name: params.myName });
 }
 const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
-const sendIn = (o) => { if (input?.readyState === 'open') input.send(JSON.stringify(o)); };
+// Toda mensagem de mouse/teclado leva um número de sequência ("q"): o outro lado descarta movimento
+// que chegar depois de um mais novo (o canal de movimento não garante ordem).
+let seq = 0;
+const sendIn = (o) => {
+  if (input?.readyState !== 'open') return;
+  // movimento ainda guardado sai antes (roda e teclado agem onde a seta está)
+  if (pendingMove) { const p = pendingMove; pendingMove = null; sendMove(p, true); }
+  o.q = ++seq;
+  input.send(JSON.stringify(o));
+};
+// Movimento: vai pelo canal rápido quando existe. Se a rede estiver engasgada (muita coisa esperando
+// para sair), guarda só a posição mais recente em vez de empilhar todas e a seta "correr atrás" depois.
+let pendingMove = null;
+let moveTimer = null;
+function sendMove(o, force) {
+  const ch = moveCh?.readyState === 'open' ? moveCh : input;
+  if (ch?.readyState !== 'open') return;
+  if (!force && ch.bufferedAmount > 4096) {
+    pendingMove = o;
+    if (!moveTimer) moveTimer = setTimeout(() => { moveTimer = null; const p = pendingMove; pendingMove = null; if (p) sendMove(p); }, 8);
+    return;
+  }
+  pendingMove = null;
+  o.q = ++seq;
+  ch.send(JSON.stringify(o));
+}
 const sendCtl = (o) => { if (ctl?.readyState === 'open') ctl.send(JSON.stringify(o)); };
 
 // ---------------------------------------------------------------- telas de status
@@ -175,7 +201,9 @@ function boost(sdp) {
   return sdp.split('\r\n').map((l) => {
     if (l.startsWith('m=')) inVideo = l.startsWith('m=video');
     if (inVideo && l.startsWith('a=fmtp:') && !l.includes('apt=')) {
-      return l + ';x-google-start-bitrate=12000;x-google-min-bitrate=2000;x-google-max-bitrate=40000';
+      // mínimo baixo: com 2 Mb/s de piso, num Wi-Fi fraco o WebRTC não podia baixar a taxa e os
+      // quadros iam se acumulando na fila da rede (atraso crescente, o "lagadão" de vez em quando)
+      return l + ';x-google-start-bitrate=8000;x-google-min-bitrate=300;x-google-max-bitrate=40000';
     }
     return l;
   }).join('\r\n');
@@ -183,6 +211,7 @@ function boost(sdp) {
 
 async function onOffer(sdp) {
   try { pc?.close(); } catch {}
+  moveCh = null;
   closeExtras();
   extraTracks.clear();
   pc = new RTCPeerConnection({ iceServers: [] });
@@ -199,6 +228,7 @@ async function onOffer(sdp) {
   };
   pc.ondatachannel = (e) => {
     if (e.channel.label === 'input') input = e.channel;
+    if (e.channel.label === 'move') { moveCh = e.channel; return; }
     if (e.channel.label === 'ctl') {
       ctl = e.channel;
       ctl.onmessage = onCtl;
@@ -247,6 +277,7 @@ function onCtl(e) {
     clearTimeout(virtualTimer);
     spreadNote(`Não deu para criar a 2ª tela no outro PC: ${m.error || 'erro desconhecido'}`);
   }
+  if (m.t === 'sstats') senderStats = { ...m, at: Date.now() };
   if (m.t === 'admin') showAdminNote(!!m.on, String(m.name || ''));
   // Linux: a pessoa pode escolher outra tela no portal; o outro lado avisa qual ficou em cada vaga
   if (m.t === 'extra-screen') { const x = extraWins.get(m.slot); if (x) x.sourceId = m.sourceId; }
@@ -382,7 +413,7 @@ function attachInput(win, st, vid, screenId) {
   st.addEventListener('pointerdown', (e) => { try { st.setPointerCapture(e.pointerId); } catch {} });
   st.addEventListener('mousemove', (e) => {
     const p = videoPoint(e, pressedButtons.size > 0, st, vid);
-    if (p) sendIn(tag({ t: 'm', x: p.x, y: p.y }));
+    if (p) sendMove(tag({ t: 'm', x: p.x, y: p.y }));
   });
   st.addEventListener('mousedown', (e) => {
     e.preventDefault();
@@ -390,6 +421,7 @@ function attachInput(win, st, vid, screenId) {
     const p = videoPoint(e, true, st, vid);
     if (!p) return;
     pressedButtons.add(e.button);
+    pendingMove = null; // o clique já leva a posição (e é mais novo)
     sendIn(tag({ t: 'b', b: e.button, d: true, x: p.x, y: p.y }));
   });
   win.addEventListener('mouseup', (e) => {
@@ -553,7 +585,10 @@ function releaseAll() {
 // a decodificação neste PC e a rede. Assim dá para saber de onde vem o "lag".
 let prev = null;
 let prevA = null;
+let senderStats = null; // o que o outro PC conta do envio (a cada 2 s): motivo de limitação, fps, codificador
+const LIMIT_TEXT = { cpu: 'CPU do outro PC no limite', bandwidth: 'rede lenta', other: 'limitado' };
 let statsTick = 0;
+let lastLimit = null;
 let lastLogged = 0;
 const mainTrackId = () => video.srcObject?.getVideoTracks()[0]?.id;
 function startStats() {
@@ -590,9 +625,16 @@ function startStats() {
     prev = v;
     if (!dt) return;
     const fps = Math.round(v.framesPerSecond || 0);
-    $('#stats').textContent = `${v.frameWidth}×${v.frameHeight} · ${fps} fps · ${mbps.toFixed(1)} Mb/s · atraso ~${delay} ms${codec ? ` · ${codec}` : ''}`;
+    const ss = senderStats && Date.now() - senderStats.at < 6000 ? senderStats : null;
+    const limit = ss && LIMIT_TEXT[ss.reason];
+    $('#stats').textContent = `${v.frameWidth}×${v.frameHeight} · ${fps} fps · ${mbps.toFixed(1)} Mb/s · atraso ~${delay} ms${codec ? ` · ${codec}` : ''}` +
+      (limit ? ` · ⚠ ${limit}` : '');
     $('#stats').title = `buffer ${Math.round(bufferMs)} ms · decodificar ${decodeMs.toFixed(1)} ms · rede ${Math.round(netMs)} ms` +
-      ` · decodificador: ${v.decoderImplementation || '?'}${v.powerEfficientDecoder ? ' (placa de vídeo)' : ''}`;
+      ` · decodificador: ${v.decoderImplementation || '?'}${v.powerEfficientDecoder ? ' (placa de vídeo)' : ''}` +
+      (ss ? ` · outro PC: captura ${ss.cap} fps, envia ${ss.fps} fps, codificador ${ss.enc || '?'}${ss.hw ? ' (placa de vídeo)' : ' (processador)'}` : '');
+    // aviso na barra quando o outro PC começa a ficar limitado (a barra aparece sozinha)
+    if (limit && !lastLimit) flashBar();
+    lastLimit = limit;
     // no log: as 5 primeiras medições e, depois, a cada 30 s quando estiver ruim
     statsTick++;
     const bad = !pausedSent && (delay > 60 || fps < 45 || dropped > 2);
@@ -602,7 +644,8 @@ function startStats() {
       api.send('hmd:log', `recebendo: ${v.frameWidth}x${v.frameHeight} ${fps} fps ${mbps.toFixed(1)} Mb/s · atraso ~${delay} ms ` +
         `(buffer ${Math.round(bufferMs)} [alvo ${Math.round(targetMs)}, mínimo ${Math.round(minMs)}], decodificar ${decodeMs.toFixed(1)}, ` +
         `rede ${Math.round(netMs)}; som ${Math.round(audioMs)}) · perdidos ${dropped} ` +
-        `· decodificador ${v.decoderImplementation || '?'}${v.powerEfficientDecoder ? ' (hardware)' : ''}`);
+        `· decodificador ${v.decoderImplementation || '?'}${v.powerEfficientDecoder ? ' (hardware)' : ''}` +
+        (ss ? ` · outro PC: limite ${ss.reason}, envia ${ss.fps} fps, codificador ${ss.enc || '?'}${ss.hw ? ' (hardware)' : ''}` : ''));
     }
   }, 1000);
 }
