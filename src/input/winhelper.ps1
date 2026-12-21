@@ -19,6 +19,16 @@ using System.Runtime.InteropServices;
 
 public static class HmdWin {
   [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
+  [DllImport("user32.dll", SetLastError = true)] static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool CloseClipboard();
+  [DllImport("user32.dll", SetLastError = true)] static extern bool EmptyClipboard();
+  [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint fmt);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr GetClipboardData(uint fmt);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetClipboardData(uint fmt, IntPtr mem);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GlobalFree(IntPtr mem);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GlobalLock(IntPtr mem);
+  [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr mem);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
@@ -73,27 +83,55 @@ public static class HmdWin {
   }
 
   static uint lastSeq = 0xFFFFFFFF;
+  const uint CF_UNICODETEXT = 13;
+
+  // Win32 direto (OpenClipboard/GetClipboardData): o Clipboard do WinForms usa OLE, que logo depois de
+  // uma gravação devolvia "sem texto" e às vezes nem gravava. Aqui abre com tentativas (outro programa
+  // costuma estar com a área de transferência aberta por alguns ms).
+  static bool OpenWithRetry() {
+    for (int i = 0; i < 40; i++) {
+      if (OpenClipboard(IntPtr.Zero)) return true;
+      Thread.Sleep(25);
+    }
+    return false;
+  }
 
   static string Read() {
     uint seq = GetClipboardSequenceNumber();
     if (seq == lastSeq) return "=";
-    string t = null;
-    for (int i = 0; i < 5 && t == null; i++) {
-      try { t = System.Windows.Forms.Clipboard.ContainsText() ? System.Windows.Forms.Clipboard.GetText() : ""; }
-      catch { Thread.Sleep(50); }
-    }
-    if (t == null) return "="; // não abriu (outro programa segurando): tenta na próxima
+    if (!OpenWithRetry()) return "="; // outro programa segurando: tenta na próxima
+    string t = "";
+    try {
+      if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        IntPtr h = GetClipboardData(CF_UNICODETEXT);
+        if (h != IntPtr.Zero) {
+          IntPtr p = GlobalLock(h);
+          if (p != IntPtr.Zero) {
+            try { t = Marshal.PtrToStringUni(p) ?? ""; } finally { GlobalUnlock(h); }
+          }
+        }
+      }
+    } finally { CloseClipboard(); }
     lastSeq = seq;
     return "T " + B64(t);
   }
 
   static string Write(string b64) {
     string t = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+    byte[] bytes = Encoding.Unicode.GetBytes(t + "\0");
+    IntPtr mem = GlobalAlloc(0x0002 /* GMEM_MOVEABLE */, (UIntPtr)bytes.Length);
+    if (mem == IntPtr.Zero) return "K 0";
+    IntPtr p = GlobalLock(mem);
+    if (p == IntPtr.Zero) { GlobalFree(mem); return "K 0"; }
+    Marshal.Copy(bytes, 0, p, bytes.Length);
+    GlobalUnlock(mem);
+    if (!OpenWithRetry()) { GlobalFree(mem); return "K 0"; }
     try {
-      // copy=true: o texto fica na área de transferência mesmo se este processo fechar
-      System.Windows.Forms.Clipboard.SetDataObject(t, true, 10, 50);
+      EmptyClipboard();
+      if (SetClipboardData(CF_UNICODETEXT, mem) == IntPtr.Zero) { GlobalFree(mem); return "K 0"; }
+      // o Windows é dono da memória agora; o texto fica mesmo se este processo fechar
       return "K 1";
-    } catch { return "K 0"; }
+    } finally { CloseClipboard(); }
   }
 
   public static void Run() {
