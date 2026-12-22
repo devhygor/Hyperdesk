@@ -67,6 +67,7 @@ class WinHelper {
     else if (line.startsWith('I ')) value = this.lastItem = { type: 'image', path: text() };
     else if (line.startsWith('H ')) value = this.lastItem = { type: 'files', paths: text().split('\n') };
     else if (line.startsWith('K ')) value = line === 'K 1';
+    else if (line.startsWith('N ')) value = line.slice(2);
     else return;
     const p = this.pending.shift();
     if (p && !p.done) { p.done = true; clearTimeout(p.timer); p.resolve(value); }
@@ -106,6 +107,9 @@ class WinHelper {
   write(text) { return this.put('W', text); }
   writeImage(file) { return this.put('WI', file); }
   writeFiles(paths) { return this.put('WH', paths.join('\n')); }
+
+  // HMONITOR do ponto (pixels físicos), em texto; null se não respondeu
+  monitorAt(x, y) { return this.request(`M ${Math.round(x)} ${Math.round(y)}`, true); }
 
   stop() {
     const proc = this.proc;

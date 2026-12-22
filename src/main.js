@@ -18,6 +18,7 @@ const { WinHelper } = require('./input/winhelper');
 const updater = require('./updater');
 const autostart = require('./autostart');
 const clip = require('./clipboard');
+const engine = require('./engine');
 const { Transfer } = require('./transfer');
 
 const DEV = !app.isPackaged;
@@ -181,6 +182,47 @@ function connectInputPort() {
   hostWin.webContents.postMessage('hmd:input-port', null, [port2]);
 }
 // telas da sessão (o processo do mouse converte as coordenadas com elas); sem sessão, solta tudo
+// ---------------------------------------------------------------- motor de imagem nítida (experimental)
+// Liga a pedido do outro PC: o FFmpeg captura o monitor, a janela invisível manda os quadros por um canal
+// de dados e o vídeo normal do WebRTC fica parado enquanto isso.
+let engineStop = null;
+let engineRun = 0;
+function stopEngine() {
+  engineRun++;
+  engineStop?.();
+  engineStop = null;
+}
+const toHost = (m) => hostWin?.webContents.send('hmd:host', m);
+async function setEngine(on) {
+  stopEngine();
+  const run = engineRun;
+  const s = session;
+  if (!s) return;
+  const fail = (error) => {
+    if (run !== engineRun) return;
+    stopEngine();
+    console.warn('[motor] desligado:', error);
+    toHost({ type: 'engine', on: false });
+    sendCtlToViewer({ t: 'engine', available: true, on: false, error });
+  };
+  if (!on) { toHost({ type: 'engine', on: false }); return sendCtlToViewer({ t: 'engine', available: true, on: false }); }
+  const scr = s.current;
+  if (!scr || scr.all) return fail('escolha uma tela só (não funciona com "Todas as telas")');
+  if (!(await engine.probe())) return fail('este PC não tem o FFmpeg 8 no PATH ou uma placa NVIDIA');
+  const hmonitor = await winHelper.monitorAt(scr.rect.x + scr.rect.width / 2, scr.rect.y + scr.rect.height / 2);
+  if (run !== engineRun || session !== s) return;
+  if (!hmonitor) return fail('não achei o monitor');
+  console.log(`[motor] capturando ${scr.label} (${scr.width}x${scr.height}) em 4:4:4`);
+  toHost({ type: 'engine', on: true });
+  sendCtlToViewer({ t: 'engine', available: true, on: true });
+  engineStop = engine.start({
+    hmonitor,
+    onConfig: (c) => toHost({ type: 'engine-config', codec: c.codec, description: c.description.toString('base64') }),
+    onFrame: (data, key) => toHost({ type: 'engine-frame', data, key }),
+    onExit: fail,
+  });
+}
+
 function sendInputSession() {
   toInput({
     t: 'session',
@@ -541,6 +583,7 @@ function endSession() {
   try { session.ws.close(); } catch {}
   session.xfer?.close();
   session = null;
+  stopEngine();
   sendInputSession(); // solta botões e teclas que ficaram apertados
   bannerHidden = false;
   stopVirtualDisplay();
@@ -561,8 +604,11 @@ async function handleCtl(str) {
     if (scr) {
       toInput({ t: 'release' });
       startCapture(scr, false);
+      if (engineStop) setEngine(true);
       sendCtlToViewer({ t: 'screens', screens: publicScreens(), current: scr.sourceId });
     }
+  } else if (m.t === 'engine') {
+    await setEngine(!!m.on);
   } else if (m.t === 'virtual') {
     if (!m.on) { stopVirtualDisplay(); return; }
     const r = await startVirtualDisplay(m.width || 1920, m.height || 1080);
@@ -1227,6 +1273,7 @@ function registerIpc() {
     session.xferKey = crypto.randomBytes(32).toString('hex');
     session.xferId = crypto.randomBytes(8).toString('hex');
     sendCtlToViewer({ t: 'xfer', key: session.xferKey, id: session.xferId });
+    engine.probe().then((ok) => { if (ok && session?.sid === sid) sendCtlToViewer({ t: 'engine', available: true, on: false }); });
   });
   ipcMain.on('hmd:log', (_e, ...a) => console.log('[viewer]', ...a));
 
@@ -1268,7 +1315,7 @@ function registerIpc() {
 // ---------------------------------------------------------------- inicialização
 app.on('second-instance', showMain);
 app.on('window-all-closed', (e) => e.preventDefault?.());
-app.on('before-quit', () => { app.isQuitting = true; toInput({ t: 'stop' }); winHelper.stop(); stopVirtualDisplay(); });
+app.on('before-quit', () => { app.isQuitting = true; stopEngine(); toInput({ t: 'stop' }); winHelper.stop(); stopVirtualDisplay(); });
 
 app.whenReady().then(() => {
   if (!gotLock) return;

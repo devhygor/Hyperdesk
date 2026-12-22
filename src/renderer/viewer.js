@@ -229,6 +229,7 @@ async function onOffer(sdp) {
   pc.ondatachannel = (e) => {
     if (e.channel.label === 'input') input = e.channel;
     if (e.channel.label === 'move') { moveCh = e.channel; return; }
+    if (e.channel.label === 'video') { e.channel.binaryType = 'arraybuffer'; e.channel.onmessage = onEngineData; return; }
     if (e.channel.label === 'ctl') {
       ctl = e.channel;
       ctl.onmessage = onCtl;
@@ -266,6 +267,7 @@ function onCtl(e) {
   let m;
   try { m = JSON.parse(e.data); } catch { return; }
   if (m.t === 'clip' && typeof m.text === 'string') api.send('hmd:viewer-clip', m.text);
+  if (m.t === 'engine') onEngineState(m);
   if (m.t === 'xfer') api.send('hmd:viewer-xfer', { key: m.key, id: m.id });
   if (m.t === 'screens') {
     if ('canVirtual' in m) remoteCanVirtual = !!m.canVirtual;
@@ -318,6 +320,102 @@ api.on('hmd:xfer', (p) => {
   if (p.dir === 'send') showXfer(p.done >= p.total ? `Enviado (${size(p.total)}).` : 'Envio interrompido.', 3000);
 });
 
+// ---------------------------------------------------------------- imagem nítida (motor próprio, experimental)
+// O outro PC manda H.264 4:4:4 pelo canal "video"; aqui decodifica (no processador: a placa não lê
+// 4:4:4) e desenha num canvas por cima do vídeo normal, que fica parado enquanto isso.
+const canvas = $('#nitida');
+const paint = canvas.getContext('2d', { desynchronized: true });
+let engineOn = false;      // o outro PC está mandando
+let engineWanted = false;  // o botão está ligado
+let decoder = null;
+let parts = [];
+let needKey = true;
+let engineCount = { frames: 0, bytes: 0, ms: 0 };
+const sentAt = new Map();
+
+function closeDecoder() {
+  try { decoder?.close(); } catch {}
+  decoder = null;
+  parts = [];
+  sentAt.clear();
+}
+function setEngineOn(on) {
+  engineOn = on;
+  if (!on) closeDecoder();
+  canvas.classList.toggle('hidden', !on);
+}
+function onEngineState(m) {
+  $('#engine').classList.toggle('hidden', !m.available);
+  if (m.error) { engineWanted = false; showXfer(`Imagem nítida desligada: ${m.error}`, 10_000); }
+  setEngineOn(!!m.on);
+  $('#engine').textContent = engineWanted ? 'Imagem: nítida' : 'Imagem: padrão';
+}
+function onEngineData(e) {
+  if (typeof e.data === 'string') {
+    const c = JSON.parse(e.data);
+    closeDecoder();
+    needKey = true;
+    let n = 0;
+    decoder = new VideoDecoder({
+      output: (frame) => {
+        const t = sentAt.get(frame.timestamp);
+        sentAt.delete(frame.timestamp);
+        if (t) engineCount.ms += performance.now() - t;
+        engineCount.frames++;
+        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+          canvas.width = frame.displayWidth;
+          canvas.height = frame.displayHeight;
+        }
+        paint.drawImage(frame, 0, 0);
+        frame.close();
+      },
+      error: (err) => {
+        api.send('hmd:log', 'imagem nítida: decodificador falhou:', err.message);
+        engineWanted = false;
+        sendCtl({ t: 'engine', on: false });
+        showXfer('Imagem nítida: este PC não conseguiu decodificar.', 8000);
+      },
+    });
+    decoder.configure({ codec: c.codec, description: Uint8Array.from(atob(c.description), (x) => x.charCodeAt(0)), optimizeForLatency: true });
+    decoder.next = () => n++;
+    return;
+  }
+  const piece = new Uint8Array(e.data);
+  if (piece[0] & 1) parts = [];
+  parts.push(piece.subarray(1));
+  if (!(piece[0] & 2) || decoder?.state !== 'configured') return;
+  const key = !!(piece[0] & 4);
+  if (needKey && !key) return;
+  needKey = false;
+  const data = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
+  let at = 0;
+  for (const p of parts) { data.set(p, at); at += p.length; }
+  parts = [];
+  const timestamp = decoder.next();
+  sentAt.set(timestamp, performance.now());
+  engineCount.bytes += data.length;
+  decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp, data }));
+}
+function engineStats() {
+  const c = engineCount;
+  engineCount = { frames: 0, bytes: 0, ms: 0 };
+  const text = `${canvas.width}×${canvas.height} · ${c.frames} fps · ${((c.bytes * 8) / 1e6).toFixed(1)} Mb/s · ` +
+    `decodificar ~${c.frames ? (c.ms / c.frames).toFixed(1) : '0'} ms · fila ${decoder?.decodeQueueSize || 0}`;
+  $('#stats').textContent = text;
+  return text;
+}
+$('#engine').onclick = (e) => {
+  engineWanted = !engineWanted;
+  e.target.textContent = engineWanted ? 'Imagem: nítida' : 'Imagem: padrão';
+  sendCtl({ t: 'engine', on: engineWanted });
+  e.target.blur();
+};
+// o que está na tela agora (para converter a posição do mouse)
+const shown = {
+  get videoWidth() { return engineOn && canvas.width ? canvas.width : video.videoWidth; },
+  get videoHeight() { return engineOn && canvas.width ? canvas.height : video.videoHeight; },
+};
+
 // ---------------------------------------------------------------- barra de ferramentas
 function fillScreens(list, current) {
   screensList = list || [];
@@ -362,6 +460,7 @@ function applyTabVisibility() {
   if (pause === pausedSent || ctl?.readyState !== 'open') return;
   pausedSent = pause;
   sendCtl({ t: 'pause', on: pause });
+  if (engineWanted) sendCtl({ t: 'engine', on: !pause }); // o motor também para de capturar
 }
 api.on('hmd:tab-visible', (v) => {
   tabVisible = !!v;
@@ -503,7 +602,7 @@ function attachInput(win, st, vid, screenId) {
     if (paths.length) api.send('hmd:viewer-drop', paths);
   });
 }
-attachInput(window, stage, video, () => null);
+attachInput(window, stage, shown, () => null);
 
 // ---------------------------------------------------------------- espalhar telas
 // Cada tela do outro PC numa janela própria, em tela cheia, num monitor deste PC. As janelas extras
@@ -634,6 +733,11 @@ function startStats() {
       if (r.type === 'codec') codecs[r.id] = r.mimeType;
     });
     if (!v) return;
+    if (engineOn) {
+      const text = engineStats();
+      if (params.statsLog) api.send('hmd:log', `imagem nítida: ${text}`);
+      return;
+    }
     const codec = (codecs[v.codecId] || '').split('/')[1] || '';
     const d = (k) => (v[k] || 0) - (prev?.[k] || 0);
     const dt = prev ? (v.timestamp - prev.timestamp) / 1000 : 0;

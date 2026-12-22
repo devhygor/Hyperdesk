@@ -7,6 +7,7 @@
 #   W <texto>     -> "K 1" (gravou) ou "K 0"
 #   WI <caminho>  -> grava a imagem desse PNG (como PNG e como bitmap)
 #   WH <caminhos> -> grava esses arquivos, como se tivessem sido copiados no Explorer
+#   M <x> <y>     -> "N <número>": o monitor (HMONITOR) nesse ponto, para o motor de imagem
 # Tudo o que vai entre <> é base64 de utf-8.
 #
 # Janela de administrador: o Windows descarta em silêncio o SendInput de um programa comum para uma
@@ -40,6 +41,9 @@ public static class HmdWin {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
   [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr mem);
   [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint DragQueryFile(IntPtr drop, uint i, StringBuilder name, uint len);
+  [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT p, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
@@ -227,6 +231,14 @@ public static class HmdWin {
     return Put(new uint[] { CF_HDROP }, new byte[][] { drop });
   }
 
+  static string Monitor(string args) {
+    var a = args.Split(' ');
+    // em pixels físicos: sem isto, com escala de tela o ponto cai no monitor errado
+    SetThreadDpiAwarenessContext(new IntPtr(-4));
+    var p = new POINT { X = int.Parse(a[0]), Y = int.Parse(a[1]) };
+    return "N " + MonitorFromPoint(p, 2 /* o mais próximo */).ToInt64();
+  }
+
   public static void Run() {
     try { // sobras de sessões antigas
       foreach (var f in Directory.GetFiles(clipDir))
@@ -242,6 +254,7 @@ public static class HmdWin {
         else if (l.StartsWith("W ")) r = Write(l.Substring(2));
         else if (l.StartsWith("WI ")) r = WriteImage(l.Substring(3));
         else if (l.StartsWith("WH ")) r = WriteFiles(l.Substring(3));
+        else if (l.StartsWith("M ")) r = Monitor(l.Substring(2));
         else continue;
       } catch { r = l == "R" ? "=" : "K 0"; }
       Say(r);

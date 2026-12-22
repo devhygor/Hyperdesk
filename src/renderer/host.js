@@ -11,6 +11,8 @@ let sid = 0; // número da sessão no main: tudo que sai daqui leva ele
 // vagas extras do "Espalhar telas": cada uma é uma faixa de vídeo a mais, negociada já no começo
 // e vazia até o outro lado pedir uma tela (aí entra com replaceTrack, sem renegociar)
 let extras = []; // [{ sender, track }]
+let videoCh = null; // quadros do motor de imagem nítida
+let engineSkip = false; // atrasou: descarta até o próximo quadro inteiro
 
 const MAX_BITRATE = 30_000_000;
 
@@ -125,6 +127,7 @@ async function start({ sourceId, width, height, audio, extras: nExtras = 0, sid:
   ctl = pc.createDataChannel('ctl', { ordered: true });
   ctl.onmessage = (e) => onCtl(e.data);
   ctl.onopen = () => api.send('hmd:host-ctl-open', my); // o principal manda a chave do canal de arquivos
+  videoCh = pc.createDataChannel('video', { ordered: true });
   const input = pc.createDataChannel('input', { ordered: true });
   // direto para o processo do mouse/teclado, sem passar pelo principal (que o Windows pode prender
   // enquanto um clique arrasta uma janela); sem o canal, vai pelo principal
@@ -244,6 +247,25 @@ async function setExtra({ slot, sourceId, width, height }) {
   old?.stop();
 }
 
+// Quadros do motor de imagem: vão em pedaços (um quadro inteiro passa do limite de uma mensagem).
+// 1º byte: 1 = começo do quadro, 2 = fim, 4 = quadro inteiro (chave).
+const PIECE = 60_000;
+function engineFrame({ data, key }) {
+  if (videoCh?.readyState !== 'open') return;
+  if (videoCh.bufferedAmount > 6_000_000) engineSkip = true; // a rede não está dando conta
+  if (engineSkip) {
+    if (!key || videoCh.bufferedAmount > 1_000_000) return;
+    engineSkip = false;
+  }
+  for (let at = 0; at < data.length; at += PIECE) {
+    const piece = data.subarray(at, at + PIECE);
+    const msg = new Uint8Array(piece.length + 1);
+    msg[0] = (at === 0 ? 1 : 0) | (at + PIECE >= data.length ? 2 : 0) | (key ? 4 : 0);
+    msg.set(piece, 1);
+    videoCh.send(msg);
+  }
+}
+
 function onCtl(data) {
   let m;
   try { m = JSON.parse(data); } catch { return; }
@@ -251,7 +273,8 @@ function onCtl(data) {
   // (encodings.active = false; ao voltar, o WebRTC pede um quadro-chave e a imagem volta na hora).
   // As telas extras do "Espalhar telas" não são pausadas.
   if (m.t === 'pause') {
-    setPaused(!!m.on);
+    hiddenThere = !!m.on;
+    applyPause();
     return;
   }
   if (m.t === 'quality' && videoSender?.track) {
@@ -272,6 +295,10 @@ function onCtl(data) {
 }
 
 let paused = false;
+// o vídeo normal para por dois motivos independentes: a aba escondida lá, ou o motor de imagem ligado
+let hiddenThere = false;
+let engineOn = false;
+const applyPause = () => setPaused(hiddenThere || engineOn);
 function setPaused(on) { return withParams(() => setPausedNow(on)); }
 async function setPausedNow(on) {
   if (!videoSender || paused === on) return;
@@ -281,7 +308,7 @@ async function setPausedNow(on) {
     for (const e of p.encodings) e.active = !on;
     await videoSender.setParameters(p);
     paused = on; // só depois de aplicado: se falhar, o próximo pedido tenta de novo
-    api.send('hmd:log', on ? 'vídeo pausado (a aba deste PC está escondida no outro lado)' : 'vídeo retomado');
+    api.send('hmd:log', on ? 'vídeo normal pausado' : 'vídeo retomado');
   } catch (e) {
     api.send('hmd:log', `pausar vídeo: ${e.message}`);
   }
@@ -300,13 +327,15 @@ async function onSignal(m) {
 
 function stop() {
   paused = false;
+  hiddenThere = false;
+  engineOn = false;
   quality = 'motion';
   clearInterval(statsTimer);
   try { stream?.getTracks().forEach((t) => t.stop()); } catch {}
   for (const x of extras) try { x.track?.stop(); } catch {}
   extras = [];
   try { pc?.close(); } catch {}
-  pc = null; stream = null; videoSender = null; ctl = null; pending = [];
+  pc = null; stream = null; videoSender = null; ctl = null; videoCh = null; pending = [];
 }
 
 // a sinalização chega em ordem; processamos em fila para não aplicar ICE antes da resposta
@@ -318,6 +347,9 @@ function handle(msg) {
       case 'switch': await switchScreen(msg); break;
       case 'extra': await setExtra(msg); break;
       case 'signal': await onSignal(msg.data); break;
+      case 'engine': engineSkip = false; engineOn = !!msg.on; await applyPause(); break;
+      case 'engine-config': if (videoCh?.readyState === 'open') videoCh.send(JSON.stringify({ codec: msg.codec, description: msg.description })); break;
+      case 'engine-frame': engineFrame(msg); break;
       case 'ctl-send': if (ctl?.readyState === 'open') ctl.send(msg.data); break;
       case 'stop': stop(); break;
     }
