@@ -184,6 +184,7 @@ function startSenderStats() {
   statsCount = 0;
   const myPc = pc;
   let last = null;
+  let slow = 0;
   statsTimer = setInterval(async () => {
     if (!pc || !videoSender) return clearInterval(statsTimer);
     // só a tela principal: as vagas extras do "Espalhar telas" também são vídeo
@@ -205,13 +206,25 @@ function startSenderStats() {
     const encMs = per('totalEncodeTime', 'framesEncoded');
     const sendMs = per('totalPacketSendDelay', 'packetsSent');
     last = out;
+    // placa de vídeo entregando mais do que o limite: os quadros fazem fila e a tela chega atrasada (visto
+    // numa Intel Iris Xe, até 600 ms). Depois de algumas medições assim, passa para o processador sozinho.
+    // Com a tela quase parada a medida não vale
+    if (!forcedSoftware && !usingSoftware && !autoSoftware && out.powerEfficientEncoder && (out.framesPerSecond || 0) >= 10) {
+      slow = sendMs > SLOW_QUEUE_MS ? slow + 1 : Math.max(0, slow - 1);
+      if (slow >= 3) {
+        slow = 0;
+        autoSoftware = true;
+        api.send('hmd:log', `fila de envio em ${sendMs} ms com o codificador da placa: passando para o processador`);
+        setSoftware();
+      }
+    }
     // conta para o outro lado o que está segurando o vídeo daqui (aparece na barra de quem controla)
     if (ctl?.readyState === 'open') {
       try {
         ctl.send(JSON.stringify({
           t: 'sstats', reason: out.qualityLimitationReason || 'none',
           fps: Math.round(out.framesPerSecond || 0), cap: Math.round(src?.framesPerSecond || 0),
-          enc: out.encoderImplementation || '', hw: !!out.powerEfficientEncoder, encMs, sendMs,
+          enc: out.encoderImplementation || '', hw: !!out.powerEfficientEncoder, encMs, sendMs, auto: autoSoftware, proc: usingSoftware,
         }));
       } catch {}
     }
@@ -289,7 +302,8 @@ function onCtl(data) {
     return;
   }
   if (m.t === 'encoder') {
-    setSoftware(!!m.software);
+    forcedSoftware = !!m.software;
+    if (forcedSoftware) setSoftware();
     return;
   }
   if (m.t === 'quality' && videoSender?.track) {
@@ -310,19 +324,25 @@ function onCtl(data) {
 }
 
 // "Codificador: processador": troca o H.264 (que o Chromium pode entregar à placa de vídeo) pelo VP8, que
-// é sempre feito no processador. Troca na hora, sem renegociar (os dois já estão na oferta).
-function setSoftware(on) {
+// é sempre feito no processador. Troca na hora, sem renegociar (os dois já estão na oferta). Só há ida: o
+// ajuste de taxa inicial da resposta (x-google-*) impede o Chromium de voltar ao H.264 na mesma conexão,
+// então "automático" volta a valer na próxima
+const SLOW_QUEUE_MS = 80;
+let forcedSoftware = false;
+let autoSoftware = false;
+let usingSoftware = false;
+function setSoftware() {
   return withParams(async () => {
-    if (!videoSender) return;
+    if (!videoSender || usingSoftware) return;
     try {
       const p = videoSender.getParameters();
       if (!p.encodings?.length) return;
       const vp8 = p.codecs.find((c) => c.mimeType.toLowerCase() === 'video/vp8');
-      if (on && !vp8) return api.send('hmd:log', 'codificador de processador: VP8 não disponível nesta conexão');
-      if (on) p.encodings[0].codec = { mimeType: vp8.mimeType, clockRate: vp8.clockRate, ...(vp8.sdpFmtpLine ? { sdpFmtpLine: vp8.sdpFmtpLine } : {}) };
-      else delete p.encodings[0].codec;
+      if (!vp8) return api.send('hmd:log', 'codificador de processador: VP8 não disponível nesta conexão');
+      p.encodings[0].codec = { mimeType: vp8.mimeType, clockRate: vp8.clockRate, ...(vp8.sdpFmtpLine ? { sdpFmtpLine: vp8.sdpFmtpLine } : {}) };
       await videoSender.setParameters(p);
-      api.send('hmd:log', `codificador: ${on ? 'processador (VP8)' : 'automático'}`);
+      usingSoftware = true;
+      api.send('hmd:log', 'codificador: processador (VP8)');
     } catch (e) {
       api.send('hmd:log', `trocar codificador: ${e.message}`);
     }
@@ -364,6 +384,9 @@ function stop() {
   paused = false;
   hiddenThere = false;
   engineOn = false;
+  forcedSoftware = false;
+  autoSoftware = false;
+  usingSoftware = false;
   quality = 'motion';
   clearInterval(statsTimer);
   try { stream?.getTracks().forEach((t) => t.stop()); } catch {}

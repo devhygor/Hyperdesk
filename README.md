@@ -161,7 +161,7 @@ No Linux com Wayland, o sistema pede para escolher a tela na primeira conexão. 
 - **Arrastar para a janela:** o que você solta em cima da imagem vai para `Downloads\Hyperdesk` do outro PC.
 - Os dois PCs precisam da mesma versão nova. No Linux, copiar arquivos ainda não é lido (arraste para a janela) e os recebidos vão para `Downloads/Hyperdesk`.
 
-Se a imagem responder atrasada, a barra mostra quanto o outro PC leva para **codificar** cada quadro, e o botão **Codificador: automático / processador** troca na hora para um codificador sem a placa de vídeo (a escolha fica guardada por PC).
+Se a imagem responder atrasada, a barra mostra quanto o outro PC leva para **codificar** cada quadro, e o botão **Codificador: automático / processador** troca na hora para um codificador sem a placa de vídeo (a volta para o automático vale na próxima conexão) (a escolha fica guardada por PC). No automático, se a placa de vídeo do outro PC começar a enfileirar quadros, ele passa sozinho para o processador.
 
 ### Imagem nítida (teste)
 

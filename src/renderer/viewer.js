@@ -280,7 +280,7 @@ function onCtl(e) {
     clearTimeout(virtualTimer);
     spreadNote(`Não deu para criar a 2ª tela no outro PC: ${m.error || 'erro desconhecido'}`);
   }
-  if (m.t === 'sstats') senderStats = { ...m, at: Date.now() };
+  if (m.t === 'sstats') { senderStats = { ...m, at: Date.now() }; showEncoder(); }
   if (m.t === 'admin') showAdminNote(!!m.on, String(m.name || ''));
   // Linux: a pessoa pode escolher outra tela no portal; o outro lado avisa qual ficou em cada vaga
   if (m.t === 'extra-screen') { const x = extraWins.get(m.slot); if (x) x.sourceId = m.sourceId; }
@@ -444,7 +444,12 @@ $('#quality').onclick = (e) => {
 // guardado por PC: quem precisa do processador precisa sempre
 const encoderKey = () => `hmd-software-${hostInfo?.hostId || ''}`;
 let software = false;
-function showEncoder() { $('#encoder').textContent = software ? 'Codificador: processador' : 'Codificador: automático'; }
+// "automático (processador)": o outro PC trocou sozinho porque a placa de vídeo dele estava atrasando
+function showEncoder() {
+  $('#encoder').textContent = software ? 'Codificador: processador'
+    : senderStats?.auto ? 'Codificador: automático (processador)'
+    : senderStats?.proc ? 'Codificador: automático na próxima conexão' : 'Codificador: automático';
+}
 $('#encoder').onclick = (e) => {
   software = !software;
   try { localStorage.setItem(encoderKey(), software ? '1' : '0'); } catch {}
