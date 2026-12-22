@@ -1,5 +1,5 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const ok = (ch) => typeof ch === 'string' && ch.startsWith('hmd:');
 
@@ -8,6 +8,8 @@ const ok = (ch) => typeof ch === 'string' && ch.startsWith('hmd:');
 ipcRenderer.on('hmd:input-port', (e) => window.postMessage('hmd:input-port', '*', e.ports));
 
 contextBridge.exposeInMainWorld('hmd', {
+  // caminho no disco de um arquivo arrastado para a janela
+  pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
   invoke: (ch, ...a) => (ok(ch) ? ipcRenderer.invoke(ch, ...a) : Promise.reject(new Error('canal inválido'))),
   send: (ch, ...a) => { if (ok(ch)) ipcRenderer.send(ch, ...a); },
   on: (ch, fn) => {

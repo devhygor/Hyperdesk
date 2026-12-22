@@ -6,7 +6,8 @@ const path = require('path');
 // em primeiro plano é de administrador. Tudo fora do processo principal: se a leitura travar (o
 // programa dono da área de transferência ocupado), quem espera é o ajudante, não o mouse e o teclado.
 const REPLY_TIMEOUT_MS = 2000; // quem pediu desiste e segue com o valor antigo
-const STUCK_RESTART_MS = 10_000; // resposta presa há tanto tempo: reinicia o ajudante
+const SLOW_TIMEOUT_MS = 15_000; // gravar imagem grande leva mais que isso de texto
+const STUCK_RESTART_MS = 20_000; // resposta presa há tanto tempo: reinicia o ajudante
 
 class WinHelper {
   constructor({ onForeground } = {}) {
@@ -14,7 +15,7 @@ class WinHelper {
     this.proc = null;
     this.ready = false;
     this.pending = []; // { resolve, at, timer, done }
-    this.lastText = null; // o que o ajudante leu por último ("=" quer dizer: isto não mudou)
+    this.lastItem = null; // o que o ajudante leu por último ("=" quer dizer: isto não mudou)
     this.buf = '';
     this.lastStart = 0;
   }
@@ -28,7 +29,7 @@ class WinHelper {
       { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc = proc;
     this.ready = false;
-    this.lastText = null;
+    this.lastItem = null;
     this.buf = '';
     proc.on('error', (e) => console.error('[ajudante] não iniciou:', e.message));
     proc.stdout.on('data', (d) => {
@@ -60,8 +61,11 @@ class WinHelper {
       return;
     }
     let value = null;
-    if (line === '=') value = this.lastText;
-    else if (line.startsWith('T ')) value = this.lastText = Buffer.from(line.slice(2), 'base64').toString('utf8');
+    const text = () => Buffer.from(line.slice(2), 'base64').toString('utf8');
+    if (line === '=') value = this.lastItem;
+    else if (line.startsWith('T ')) value = this.lastItem = { type: 'text', text: text() };
+    else if (line.startsWith('I ')) value = this.lastItem = { type: 'image', path: text() };
+    else if (line.startsWith('H ')) value = this.lastItem = { type: 'files', paths: text().split('\n') };
     else if (line.startsWith('K ')) value = line === 'K 1';
     else return;
     const p = this.pending.shift();
@@ -74,14 +78,14 @@ class WinHelper {
     this.pending = [];
   }
 
-  request(line, always = false) {
+  request(line, always = false, timeout = REPLY_TIMEOUT_MS) {
     if (!this.proc && Date.now() - this.lastStart > 10_000) this.start();
     if (!this.proc || !this.ready) return Promise.resolve(null);
     const oldest = this.pending[0];
     if (oldest) {
       // o ajudante ainda está preso numa leitura: não empilha pedidos
       if (Date.now() - oldest.at > STUCK_RESTART_MS) {
-        console.error('[ajudante] área de transferência presa há mais de 10 s: reiniciando');
+        console.error('[ajudante] área de transferência presa há mais de 20 s: reiniciando');
         this.restart();
         return Promise.resolve(null);
       }
@@ -89,15 +93,19 @@ class WinHelper {
     }
     return new Promise((resolve) => {
       const p = { resolve, at: Date.now(), done: false };
-      p.timer = setTimeout(() => { if (!p.done) { p.done = true; resolve(null); } }, REPLY_TIMEOUT_MS);
+      p.timer = setTimeout(() => { if (!p.done) { p.done = true; resolve(null); } }, timeout);
       this.pending.push(p);
       this.proc.stdin.write(line + '\n');
     });
   }
 
-  read() { return this.request('R'); } // texto, ou null se não respondeu a tempo
-  // a gravação entra na fila mesmo com uma leitura em andamento (o texto do outro PC não se perde)
-  write(text) { return this.request('W ' + Buffer.from(text, 'utf8').toString('base64'), true); }
+  // { type: 'text'|'image'|'files', ... }, ou null se não respondeu a tempo
+  read(always) { return this.request('R', always, always ? SLOW_TIMEOUT_MS : REPLY_TIMEOUT_MS); }
+  // a gravação entra na fila mesmo com uma leitura em andamento (o conteúdo do outro PC não se perde)
+  put(cmd, value) { return this.request(`${cmd} ${Buffer.from(value, 'utf8').toString('base64')}`, true, SLOW_TIMEOUT_MS); }
+  write(text) { return this.put('W', text); }
+  writeImage(file) { return this.put('WI', file); }
+  writeFiles(paths) { return this.put('WH', paths.join('\n')); }
 
   stop() {
     const proc = this.proc;

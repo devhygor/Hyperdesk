@@ -2,17 +2,25 @@
 #
 # Área de transferência: ler pode demorar muito (o Windows espera o programa que copiou por último
 # entregar o conteúdo; se ele estiver ocupado, a leitura fica parada). Aqui isso só atrasa este processo.
-#   R            -> "=" (nada mudou desde a última leitura) ou "T <base64 utf-8>"
-#   W <base64>   -> "K 1" (gravou) ou "K 0"
+#   R             -> "=" (nada mudou desde a última leitura), "T <texto>", "I <caminho de um PNG>"
+#                    (imagem, salva num arquivo temporário) ou "H <caminhos, um por linha>" (arquivos copiados)
+#   W <texto>     -> "K 1" (gravou) ou "K 0"
+#   WI <caminho>  -> grava a imagem desse PNG (como PNG e como bitmap)
+#   WH <caminhos> -> grava esses arquivos, como se tivessem sido copiados no Explorer
+# Tudo o que vai entre <> é base64 de utf-8.
 #
 # Janela de administrador: o Windows descarta em silêncio o SendInput de um programa comum para uma
 # janela que roda como administrador (UIPI). Uma thread olha a janela em primeiro plano a cada 700 ms
 # e avisa quando muda:  "F 1 <base64 do nome do programa>"  ou  "F 0"
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
 using System;
+using System.IO;
 using System.Text;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Threading;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -29,6 +37,9 @@ public static class HmdWin {
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GlobalFree(IntPtr mem);
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GlobalLock(IntPtr mem);
   [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr mem);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
+  [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr mem);
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint DragQueryFile(IntPtr drop, uint i, StringBuilder name, uint len);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
@@ -96,13 +107,42 @@ public static class HmdWin {
     return false;
   }
 
+  const uint CF_BITMAP = 2, CF_DIB = 8, CF_HDROP = 15;
+  static readonly uint CF_PNG = RegisterClipboardFormat("PNG"); // o que navegadores e editores põem (com transparência)
+  static readonly string clipDir = Path.Combine(Path.GetTempPath(), "hyperdesk-clip");
+
+  static byte[] Bytes(IntPtr h) {
+    long n = (long)GlobalSize(h);
+    if (n <= 0 || n > 200000000) return null;
+    IntPtr p = GlobalLock(h);
+    if (p == IntPtr.Zero) return null;
+    try { var b = new byte[n]; Marshal.Copy(p, b, 0, (int)n); return b; } finally { GlobalUnlock(h); }
+  }
+
+  // Ordem: arquivos, texto, imagem. Planilhas e editores copiam texto E uma figura dele: vale o texto.
   static string Read() {
     uint seq = GetClipboardSequenceNumber();
     if (seq == lastSeq) return "=";
     if (!OpenWithRetry()) return "="; // outro programa segurando: tenta na próxima
     string t = "";
+    string files = null;
+    byte[] png = null;
+    Bitmap bmp = null;
     try {
-      if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+      if (IsClipboardFormatAvailable(CF_HDROP)) {
+        IntPtr h = GetClipboardData(CF_HDROP);
+        if (h != IntPtr.Zero) {
+          uint count = DragQueryFile(h, 0xFFFFFFFF, null, 0);
+          var list = new StringBuilder();
+          for (uint i = 0; i < count; i++) {
+            var name = new StringBuilder((int)DragQueryFile(h, i, null, 0) + 1);
+            DragQueryFile(h, i, name, (uint)name.Capacity);
+            if (i > 0) list.Append('\n');
+            list.Append(name.ToString());
+          }
+          if (count > 0) files = list.ToString();
+        }
+      } else if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
         IntPtr h = GetClipboardData(CF_UNICODETEXT);
         if (h != IntPtr.Zero) {
           IntPtr p = GlobalLock(h);
@@ -110,31 +150,88 @@ public static class HmdWin {
             try { t = Marshal.PtrToStringUni(p) ?? ""; } finally { GlobalUnlock(h); }
           }
         }
+      } else if (IsClipboardFormatAvailable(CF_PNG)) {
+        IntPtr h = GetClipboardData(CF_PNG);
+        if (h != IntPtr.Zero) png = Bytes(h);
+      } else if (IsClipboardFormatAvailable(CF_BITMAP)) {
+        IntPtr h = GetClipboardData(CF_BITMAP);
+        if (h != IntPtr.Zero) bmp = Image.FromHbitmap(h); // cópia: vale depois de fechar
       }
     } finally { CloseClipboard(); }
     lastSeq = seq;
+    if (files != null) return "H " + B64(files);
+    if (png != null || bmp != null) {
+      Directory.CreateDirectory(clipDir);
+      string file = Path.Combine(clipDir, "copia-" + DateTime.UtcNow.Ticks + ".png");
+      if (png != null) File.WriteAllBytes(file, png);
+      else using (bmp) bmp.Save(file, ImageFormat.Png);
+      return "I " + B64(file);
+    }
     return "T " + B64(t);
   }
 
-  static string Write(string b64) {
-    string t = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
-    byte[] bytes = Encoding.Unicode.GetBytes(t + "\0");
+  static IntPtr ToGlobal(byte[] bytes) {
     IntPtr mem = GlobalAlloc(0x0002 /* GMEM_MOVEABLE */, (UIntPtr)bytes.Length);
-    if (mem == IntPtr.Zero) return "K 0";
+    if (mem == IntPtr.Zero) return IntPtr.Zero;
     IntPtr p = GlobalLock(mem);
-    if (p == IntPtr.Zero) { GlobalFree(mem); return "K 0"; }
+    if (p == IntPtr.Zero) { GlobalFree(mem); return IntPtr.Zero; }
     Marshal.Copy(bytes, 0, p, bytes.Length);
     GlobalUnlock(mem);
-    if (!OpenWithRetry()) { GlobalFree(mem); return "K 0"; }
+    return mem;
+  }
+
+  // troca o conteúdo da área de transferência por estes formatos (formato, bytes)
+  static string Put(uint[] formats, byte[][] data) {
+    if (!OpenWithRetry()) return "K 0";
     try {
       EmptyClipboard();
-      if (SetClipboardData(CF_UNICODETEXT, mem) == IntPtr.Zero) { GlobalFree(mem); return "K 0"; }
-      // o Windows é dono da memória agora; o texto fica mesmo se este processo fechar
+      for (int i = 0; i < formats.Length; i++) {
+        IntPtr mem = ToGlobal(data[i]);
+        if (mem == IntPtr.Zero) return "K 0";
+        // gravou: o Windows é dono da memória; o conteúdo fica mesmo se este processo fechar
+        if (SetClipboardData(formats[i], mem) == IntPtr.Zero) { GlobalFree(mem); return "K 0"; }
+      }
       return "K 1";
     } finally { CloseClipboard(); }
   }
 
+  static string From64(string b64) { return Encoding.UTF8.GetString(Convert.FromBase64String(b64)); }
+
+  static string Write(string b64) {
+    return Put(new uint[] { CF_UNICODETEXT }, new byte[][] { Encoding.Unicode.GetBytes(From64(b64) + "\0") });
+  }
+
+  static string WriteImage(string b64) {
+    byte[] png = File.ReadAllBytes(From64(b64));
+    byte[] dib;
+    using (var img = Image.FromStream(new MemoryStream(png)))
+    using (var flat = new Bitmap(img.Width, img.Height, PixelFormat.Format24bppRgb)) {
+      // o bitmap clássico não tem transparência: vai sobre branco (quem entende PNG pega o outro)
+      using (var g = Graphics.FromImage(flat)) { g.Clear(Color.White); g.DrawImage(img, 0, 0, img.Width, img.Height); }
+      using (var ms = new MemoryStream()) {
+        flat.Save(ms, ImageFormat.Bmp);
+        byte[] all = ms.ToArray();
+        dib = new byte[all.Length - 14]; // DIB = BMP sem o cabeçalho de arquivo
+        Array.Copy(all, 14, dib, 0, dib.Length);
+      }
+    }
+    return Put(new uint[] { CF_DIB, CF_PNG }, new byte[][] { dib, png });
+  }
+
+  static string WriteFiles(string b64) {
+    byte[] names = Encoding.Unicode.GetBytes(From64(b64).Replace('\n', '\0') + "\0\0");
+    byte[] drop = new byte[20 + names.Length]; // DROPFILES: deslocamento, ponto, fNC, fWide
+    drop[0] = 20;
+    drop[16] = 1;
+    Array.Copy(names, 0, drop, 20, names.Length);
+    return Put(new uint[] { CF_HDROP }, new byte[][] { drop });
+  }
+
   public static void Run() {
+    try { // sobras de sessões antigas
+      foreach (var f in Directory.GetFiles(clipDir))
+        if (File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddDays(-1)) File.Delete(f);
+    } catch { }
     var th = new Thread(Watch); th.IsBackground = true; th.Start();
     Say("ready");
     string l;
@@ -143,11 +240,13 @@ public static class HmdWin {
       try {
         if (l == "R") r = Read();
         else if (l.StartsWith("W ")) r = Write(l.Substring(2));
+        else if (l.StartsWith("WI ")) r = WriteImage(l.Substring(3));
+        else if (l.StartsWith("WH ")) r = WriteFiles(l.Substring(3));
         else continue;
       } catch { r = l == "R" ? "=" : "K 0"; }
       Say(r);
     }
   }
 }
-'@ -ReferencedAssemblies System.Windows.Forms
+'@ -ReferencedAssemblies System.Windows.Forms, System.Drawing
 [HmdWin]::Run()

@@ -124,6 +124,7 @@ async function start({ sourceId, width, height, audio, extras: nExtras = 0, sid:
 
   ctl = pc.createDataChannel('ctl', { ordered: true });
   ctl.onmessage = (e) => onCtl(e.data);
+  ctl.onopen = () => api.send('hmd:host-ctl-open', my); // o principal manda a chave do canal de arquivos
   const input = pc.createDataChannel('input', { ordered: true });
   // direto para o processo do mouse/teclado, sem passar pelo principal (que o Windows pode prender
   // enquanto um clique arrasta uma janela); sem o canal, vai pelo principal

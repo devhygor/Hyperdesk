@@ -266,6 +266,7 @@ function onCtl(e) {
   let m;
   try { m = JSON.parse(e.data); } catch { return; }
   if (m.t === 'clip' && typeof m.text === 'string') api.send('hmd:viewer-clip', m.text);
+  if (m.t === 'xfer') api.send('hmd:viewer-xfer', { key: m.key, id: m.id });
   if (m.t === 'screens') {
     if ('canVirtual' in m) remoteCanVirtual = !!m.canVirtual;
     fillScreens(m.screens, m.current);
@@ -296,6 +297,26 @@ function showAdminNote(on, name) {
   adminTimer = setTimeout(() => el.classList.add('hidden'), 5000);
 }
 api.on('hmd:clip-local', (text) => sendCtl({ t: 'clip', text }));
+
+// ---------------------------------------------------------------- imagens e arquivos
+// quem transfere é o processo principal; aqui só o andamento, embaixo da tela
+let xferTimer = null;
+function showXfer(text, hideAfter) {
+  const el = $('#xfer');
+  clearTimeout(xferTimer);
+  el.textContent = text;
+  el.classList.remove('hidden');
+  if (hideAfter) xferTimer = setTimeout(() => el.classList.add('hidden'), hideAfter);
+}
+const size = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`);
+api.on('hmd:xfer', (p) => {
+  if (p.error) return showXfer(`Não deu para transferir: ${p.error}`, 8000);
+  if (p.received === 'drop') return showXfer('Arquivos recebidos na pasta Downloads\\Hyperdesk deste PC.', 4000);
+  if (p.received) return showXfer('Chegou do outro PC: já dá para colar (Ctrl+V).', 3000);
+  const what = p.dir === 'send' ? 'Enviando' : 'Recebendo';
+  if (!p.end) return showXfer(`${what} ${p.total ? Math.floor((p.done / p.total) * 100) : 100}% de ${size(p.total)}…`);
+  if (p.dir === 'send') showXfer(p.done >= p.total ? `Enviado (${size(p.total)}).` : 'Envio interrompido.', 3000);
+});
 
 // ---------------------------------------------------------------- barra de ferramentas
 function fillScreens(list, current) {
@@ -473,6 +494,14 @@ function attachInput(win, st, vid, screenId) {
     sendIn({ t: 'k', c: e.code, d: false });
   }, true);
   win.addEventListener('blur', () => releaseAll());
+  // arrastar arquivos para cima da imagem manda para o outro PC
+  win.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  win.addEventListener('drop', (e) => {
+    e.preventDefault();
+    if (win === window && typingInForm()) return;
+    const paths = [...e.dataTransfer.files].map((f) => win.hmd.pathForFile(f)).filter(Boolean);
+    if (paths.length) api.send('hmd:viewer-drop', paths);
+  });
 }
 attachInput(window, stage, video, () => null);
 

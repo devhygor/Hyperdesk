@@ -155,6 +155,14 @@ Enquanto alguém controla, o PC mostra um aviso no topo com o botão **Desconect
 
 No Linux com Wayland, o sistema pede para escolher a tela na primeira conexão. Nas próximas, o Hyperdesk reabre a mesma tela sem perguntar, enquanto o app continuar aberto no outro PC. Depois de reiniciar o app ou o PC, ele pergunta mais uma vez.
 
+## Copiar, colar e arquivos
+
+- **Ctrl+C num PC, Ctrl+V no outro:** texto, imagem (um print, por exemplo) e arquivos ou pastas, nos dois sentidos. Imagens e arquivos levam um instante; o andamento aparece no canto da janela de controle. Limite de 4 GB por vez.
+- **Arrastar para a janela:** o que você solta em cima da imagem vai para `Downloads\Hyperdesk` do outro PC.
+- Os dois PCs precisam da mesma versão nova. No Linux, copiar arquivos ainda não é lido (arraste para a janela) e os recebidos vão para `Downloads/Hyperdesk`.
+
+Em **Este PC**, a opção **Abrir junto com o sistema** faz o Hyperdesk iniciar na bandeja ao ligar o computador.
+
 ## Atualizações
 
 O app consulta as releases deste repositório ao abrir e a cada 6 horas. Quando sai versão nova, aparece uma notificação do sistema e uma faixa no topo da janela:
@@ -216,7 +224,7 @@ Para gerar localmente: `npm run dist:win` ou `npm run dist:linux` (o build do Li
 
 ## Próximos passos
 
-- Rodar como serviço (tela de login/UAC), transferência de arquivos, mais de um controlador ao mesmo tempo.
+- Rodar como serviço (tela de login/UAC), mais de um controlador ao mesmo tempo.
 
 ## Licença
 

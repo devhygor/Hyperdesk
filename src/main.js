@@ -6,16 +6,19 @@
 //   • cliente: lista os PCs da rede e abre janelas de visualização para controlá-los.
 const {
   app, BrowserWindow, ipcMain, desktopCapturer, screen, clipboard,
-  Tray, Menu, nativeImage, safeStorage, shell, utilityProcess, MessageChannelMain, WebContentsView,
+  Tray, Menu, nativeImage, safeStorage, shell, utilityProcess, MessageChannelMain, WebContentsView, Notification,
 } = require('electron');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
 const crypto = require('crypto');
 const dgram = require('dgram');
-const { WebSocketServer } = require('ws');
+const { WebSocketServer, WebSocket } = require('ws');
 const { WinHelper } = require('./input/winhelper');
 const updater = require('./updater');
+const autostart = require('./autostart');
+const clip = require('./clipboard');
+const { Transfer } = require('./transfer');
 
 const DEV = !app.isPackaged;
 const env = (k) => (DEV ? process.env[k] : undefined);
@@ -189,6 +192,7 @@ function sendInputSession() {
 // Windows: área de transferência e vigia de janela de administrador num processo à parte
 const winHelper = new WinHelper({ onForeground: (on, name) => onAdminForeground(on, name) });
 const USE_HELPER = process.platform === 'win32';
+clip.init(winHelper);
 // último passo por onde o processo principal passou (o alarme de travamento mostra no log)
 let lastStep = '-';
 const step = (name) => { lastStep = `${name} às ${new Date().toISOString().slice(11, 19)}`; };
@@ -232,6 +236,16 @@ function startServer() {
     const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
     ws.lastPong = Date.now();
     ws.on('pong', () => { ws.lastPong = Date.now(); });
+
+    // segunda conexão do mesmo controlador, só para imagens e arquivos: entra com o número e a chave
+    // que ele recebeu pelo canal cifrado da sessão
+    const url = new URL(req.url, 'http://x');
+    if (url.pathname === '/arquivos') {
+      if (!session?.xferKey || session.ip !== ip || url.searchParams.get('id') !== session.xferId) return ws.close();
+      session.xfer?.close();
+      session.xfer = newTransfer(ws, session.xferKey, null);
+      return;
+    }
 
     if (!settings.allowIncoming) { send({ type: 'error', reason: 'disabled' }); return ws.close(); }
     if (sessionStale()) { console.log('[servidor] sessão anterior sem resposta: liberando'); endSession(); }
@@ -525,6 +539,7 @@ function endSession() {
   if (!session) return;
   hostWin?.webContents.send('hmd:host', { type: 'stop' });
   try { session.ws.close(); } catch {}
+  session.xfer?.close();
   session = null;
   sendInputSession(); // solta botões e teclas que ficaram apertados
   bannerHidden = false;
@@ -565,7 +580,7 @@ async function handleCtl(str) {
       })})`, true)
       .catch((e) => console.error('[servidor] tela extra:', e.message));
   } else if (m.t === 'clip' && typeof m.text === 'string') {
-    setClipboardFromRemote(m.text);
+    setClipboardFromRemote({ type: 'text', text: m.text });
   }
 }
 
@@ -615,16 +630,16 @@ setInterval(() => { if (session && adminFg.on) sendCtlToViewer({ t: 'admin', on:
 
 const sendCtlToViewer =(m) => hostWin?.webContents.send('hmd:host', { type: 'ctl-send', data: JSON.stringify(m) });
 
-// ---------------------------------------------------------------- área de transferência (texto, nos dois sentidos)
-// No Electron 44 o clipboard do processo principal ficou assíncrono (readText/writeText devolvem
-// Promise); com await funciona também nas versões antigas, que devolviam o valor direto.
+// ---------------------------------------------------------------- área de transferência (nos dois sentidos)
+// Texto vai pelo canal de dados do WebRTC; imagem e arquivos, pelo canal de transferência (abaixo).
 //
 // Evita o laço "a cópia daqui volta a ser a de lá": se o outro PC não conseguir gravar o que
-// mandamos (no Wayland, um app sem foco não grava), ele relê o texto antigo e o devolve. Por isso:
+// mandamos (no Wayland, um app sem foco não grava), ele relê o conteúdo antigo e o devolve. Por isso:
 // - depois de gravar, relemos e guardamos o que ficou de fato (gravação falha não vira "cópia nova");
-// - um texto remoto igual ao último recebido, logo depois de uma cópia local, é eco e é ignorado;
+// - um conteúdo remoto igual ao último recebido, logo depois de uma cópia local, é eco e é ignorado;
 // - leitura e gravação passam pela mesma fila, para o polling não ler no meio de uma gravação.
-let lastClip = '';
+let lastClip = '';        // assinatura do que está na área de transferência daqui
+let adoptClip = true;     // a próxima leitura só registra o que há, sem mandar
 let lastRemoteClip = null;
 let lastLocalSentAt = 0;
 let clipBeforeLocal = null;
@@ -633,44 +648,123 @@ let polling = false;
 const ECHO_WINDOW_MS = 5000;
 const clipTask = (fn) => (clipQueue = clipQueue.then(fn, fn));
 
-function setClipboardFromRemote(text) {
-  if (text.length > 1_000_000) return;
+function setClipboardFromRemote(item) {
+  if (item.type === 'text' && item.text.length > 1_000_000) return;
   return clipTask(async () => {
     step('gravar área de transferência');
-    // eco: logo depois de uma cópia local, o outro lado devolve o texto que já tinha (o último que
+    const sig = await clip.signature(item);
+    // eco: logo depois de uma cópia local, o outro lado devolve o que já tinha (o último que
     // recebemos dele, ou o que estava aqui antes da cópia)
-    const isEcho = text !== lastClip && Date.now() - lastLocalSentAt < ECHO_WINDOW_MS
-      && (text === lastRemoteClip || text === clipBeforeLocal);
-    lastRemoteClip = text;
+    const isEcho = sig !== lastClip && Date.now() - lastLocalSentAt < ECHO_WINDOW_MS
+      && (sig === lastRemoteClip || sig === clipBeforeLocal);
+    lastRemoteClip = sig;
     if (isEcho) { console.log('[área de transferência] eco do outro PC ignorado'); return; }
-    if (text === lastClip) return;
-    if (USE_HELPER) await winHelper.write(text);
-    else try { await clipboard.writeText(text); } catch (e) { console.error('[área de transferência]', e.message); }
-    lastClip = await readClipboard();
-    if (lastClip !== text) console.warn('[área de transferência] não consegui gravar o texto recebido');
+    if (sig === lastClip) return;
+    await clip.write(item);
+    const back = await clip.read(true);
+    if (!back) { adoptClip = true; return; }
+    lastClip = await clip.signature(back);
+    if (back.type !== item.type) console.warn(`[área de transferência] não consegui gravar o que chegou (${item.type})`);
   });
 }
-// No Windows a leitura vai pelo ajudante: o clipboard do Electron 33 é síncrono e o Windows pode
-// segurá-lo por muitos segundos (o programa que copiou por último ocupado), travando o principal
-// inteiro, inclusive o mouse e o teclado de quem controla. Sem resposta a tempo, fica o valor antigo.
-async function readClipboard() {
-  if (USE_HELPER) return (await winHelper.read()) ?? lastClip;
-  try { return String((await clipboard.readText()) ?? ''); } catch { return lastClip; }
-}
+
 function pollClipboard() {
   if (polling) return; // a leitura anterior ainda não voltou
   polling = true;
   clipTask(async () => {
     step('ler área de transferência');
-    const t = await readClipboard();
-    if (t === lastClip) return;
+    const item = await clip.read();
+    if (!item) return;
+    const sig = await clip.signature(item);
+    if (adoptClip) { adoptClip = false; lastClip = sig; return; }
+    if (sig === lastClip) return;
     clipBeforeLocal = lastClip;
-    lastClip = t;
-    if (!t || t.length > 1_000_000) return;
+    lastClip = sig;
+    if (item.type === 'text' && (!item.text || item.text.length > 1_000_000)) return;
     lastLocalSentAt = Date.now();
-    if (session) sendCtlToViewer({ t: 'clip', text: t });
-    for (const wc of viewers.keys()) if (!wc.isDestroyed()) wc.send('hmd:clip-local', t);
-  }).finally(() => { polling = false; });
+    if (item.type === 'text') {
+      if (session) sendCtlToViewer({ t: 'clip', text: item.text });
+      for (const wc of viewers.keys()) if (!wc.isDestroyed()) wc.send('hmd:clip-local', item.text);
+      return;
+    }
+    // sem esperar: um arquivo grande não pode parar a fila da área de transferência
+    const paths = item.type === 'image' ? [item.path] : item.paths;
+    // arquivos que vieram do outro PC não voltam para ele (senão ficam indo e vindo)
+    if (item.type === 'files' && paths.every((f) => f.startsWith(receivedDir() + path.sep))) return;
+    for (const x of transfers()) x.send(paths, item.type === 'image' ? 'clip-image' : 'clip-files');
+  }).catch((e) => console.error('[área de transferência]', e.message)).finally(() => { polling = false; });
+}
+
+// ---------------------------------------------------------------- imagens e arquivos (src/transfer.js)
+const transfers = () => [session?.xfer, ...[...viewers.values()].map((t) => t.xfer)].filter((x) => x?.ready);
+const receivedDir = () => path.join(app.getPath('temp'), 'hyperdesk-recebidos');
+const downloadsDir = () => env('HMD_DOWNLOADS') || path.join(app.getPath('downloads'), 'Hyperdesk');
+
+// o que é copiar/colar fica numa pasta temporária (quem cola faz a própria cópia); arrastado vai para
+// Downloads. No Linux ainda não dá para pôr arquivos na área de transferência: também vão para Downloads.
+function destFor(kind, id) {
+  if (kind === 'drop' || (kind === 'clip-files' && !USE_HELPER)) return downloadsDir();
+  return path.join(receivedDir(), id);
+}
+
+function cleanReceived() {
+  try {
+    for (const n of fs.readdirSync(receivedDir())) {
+      const dir = path.join(receivedDir(), n);
+      if (Date.now() - fs.statSync(dir).mtimeMs > 2 * 24 * 3600_000) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  } catch {}
+}
+
+function notify(body, onClick) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title: 'Hyperdesk', body, icon: iconPath });
+  if (onClick) n.on('click', onClick);
+  n.show();
+}
+
+async function onReceived({ kind, paths, dir, started }) {
+  console.log(`[arquivos] recebido (${kind}): ${paths.length} item(ns) em ${dir}`);
+  if (kind === 'drop' || (kind === 'clip-files' && !USE_HELPER)) {
+    notify(paths.length === 1 ? `Arquivo recebido: ${path.basename(paths[0])}` : `${paths.length} arquivos recebidos`,
+      () => shell.showItemInFolder(paths[0]));
+    return;
+  }
+  // copiaram outra coisa aqui enquanto o arquivo vinha: a cópia daqui é a mais nova
+  if (lastLocalSentAt > started) return;
+  await setClipboardFromRemote(kind === 'clip-image' ? { type: 'image', path: paths[0] } : { type: 'files', paths });
+}
+
+// tab: a aba deste PC (quando é este PC que controla); sem ela, este é o PC controlado
+function newTransfer(ws, key, tab) {
+  const report = (p) => { if (tab && !tab.view.webContents.isDestroyed()) tab.view.webContents.send('hmd:xfer', p); };
+  return new Transfer(ws, Buffer.from(key, 'hex'), {
+    server: !tab,
+    destFor,
+    onReceived: async (r) => {
+      await onReceived(r);
+      report({ received: r.kind });
+    },
+    onProgress: report,
+    onError: (e, way) => {
+      console.error(`[arquivos] ${way === 'send' ? 'envio' : 'recebimento'} falhou: ${e.message}`);
+      if (tab) report({ error: e.message });
+      else notify(`Não deu para transferir: ${e.message}`);
+    },
+  });
+}
+
+// o outro lado entregou a chave desta sessão: abre o canal de arquivos
+function openViewerTransfer(tab, key, id) {
+  if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{16}$/.test(id)) return;
+  const { host, port } = tab.params;
+  const ws = new WebSocket(`ws://${host.includes(':') ? `[${host}]` : host}:${port}/arquivos?id=${id}`, { maxPayload: 1 << 20 });
+  ws.on('error', (e) => console.error('[arquivos] não conectou:', e.message));
+  ws.on('open', () => {
+    if (![...viewers.values()].includes(tab)) return ws.close();
+    tab.xfer?.close();
+    tab.xfer = newTransfer(ws, key, tab);
+  });
 }
 
 // ---------------------------------------------------------------- descoberta na rede local
@@ -751,6 +845,7 @@ function state() {
     allowIncoming: settings.allowIncoming,
     showBanner: settings.showBanner,
     hasPassword: !!settings.passwordKey,
+    autostart: autostart.supported() ? autostart.isOn() : null,
     session: session ? { peer: session.peer, ip: session.ip } : null,
     recent: settings.recent,
     version: app.getVersion(),
@@ -760,8 +855,9 @@ function state() {
 }
 function pushState() { mainWin?.webContents.send('hmd:state', state()); updateTray(); }
 
-function createMainWindow() {
+function createMainWindow({ show = true } = {}) {
   mainWin = new BrowserWindow({
+    show,
     width: 980, height: 680, minWidth: 760, minHeight: 560,
     backgroundColor: '#0b0d12', title: 'Hyperdesk', icon: iconPath,
     autoHideMenuBar: true,
@@ -853,6 +949,7 @@ function closeTab(wc) {
   const t = viewers.get(wc);
   if (!t) return;
   viewers.delete(wc);
+  t.xfer?.close();
   const idx = tabOrder.indexOf(wc);
   tabOrder = tabOrder.filter((x) => x !== wc);
   if (tabsWin && !tabsWin.isDestroyed()) { try { tabsWin.contentView.removeChildView(t.view); } catch {} }
@@ -1000,6 +1097,11 @@ function registerIpc() {
     pushState();
     return state();
   });
+  ipcMain.handle('hmd:set-autostart', (_e, v) => {
+    try { autostart.set(!!v); } catch (e) { console.error('[abrir com o sistema]', e.message); }
+    pushState();
+    return state();
+  });
   // o "x" da faixa: some só até a sessão acabar (a bandeja continua mostrando quem controla)
   ipcMain.on('hmd:banner-hide', () => { bannerHidden = true; hideBanner(); });
   ipcMain.on('hmd:banner-move', (_e, dx, dy) => {
@@ -1106,7 +1208,26 @@ function registerIpc() {
     tabsWin.close();
   });
   ipcMain.on('hmd:tabs-focus-active', () => { if (activeTab && !activeTab.isDestroyed()) activeTab.focus(); });
-  ipcMain.on('hmd:viewer-clip', (_e, text) => { if (typeof text === 'string') setClipboardFromRemote(text); });
+  ipcMain.on('hmd:viewer-clip', (_e, text) => { if (typeof text === 'string') setClipboardFromRemote({ type: 'text', text }); });
+  ipcMain.on('hmd:viewer-xfer', (e, m) => {
+    const t = viewers.get(e.sender);
+    if (t) openViewerTransfer(t, String(m?.key), String(m?.id));
+  });
+  // arquivos arrastados para a janela: vão para a pasta Downloads do outro PC
+  ipcMain.on('hmd:viewer-drop', (e, paths) => {
+    const t = viewers.get(e.sender);
+    if (!t || !Array.isArray(paths)) return;
+    const list = paths.filter((p) => typeof p === 'string' && path.isAbsolute(p));
+    if (!list.length) return;
+    if (!t.xfer?.ready) return e.sender.send('hmd:xfer', { error: 'o outro PC precisa estar com esta versão do Hyperdesk' });
+    t.xfer.send(list, 'drop');
+  });
+  ipcMain.on('hmd:host-ctl-open', (_e, sid) => {
+    if (!session || sid !== session.sid) return;
+    session.xferKey = crypto.randomBytes(32).toString('hex');
+    session.xferId = crypto.randomBytes(8).toString('hex');
+    sendCtlToViewer({ t: 'xfer', key: session.xferKey, id: session.xferId });
+  });
   ipcMain.on('hmd:log', (_e, ...a) => console.log('[viewer]', ...a));
 
   // janela invisível do servidor
@@ -1161,10 +1282,12 @@ app.whenReady().then(() => {
   startDiscovery();
   setupDisplayMediaHandler();
   createHostWindow();
-  createMainWindow();
+  // aberto junto com o sistema (--hidden): começa só na bandeja
+  createMainWindow({ show: !process.argv.includes(autostart.HIDDEN_FLAG) });
   createTray();
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, onDisplaysChanged);
-  setInterval(pollClipboard, 700);
+  cleanReceived();
+  if (!env('HMD_NOCLIP')) setInterval(pollClipboard, 700); // HMD_NOCLIP: teste com duas instâncias no mesmo PC
   // alarme de travamento: se o processo principal ficar parado (nada roda), registra quanto tempo
   // e o que estava acontecendo, para achar a causa pelo log
   let beat = Date.now();
@@ -1180,7 +1303,6 @@ app.whenReady().then(() => {
   });
   // o injetor demora um pouco a subir; atualiza o aviso de "controle indisponível" na tela
   setTimeout(pushState, 4000);
-  readClipboard().then((t) => { lastClip = t; });
   console.log(`[Hyperdesk] ${myName()} pronto na porta ${PORT}`);
 
   if (env('HMD_SNAPSHOT')) {
