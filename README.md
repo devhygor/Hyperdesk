@@ -161,6 +161,8 @@ No Linux com Wayland, o sistema pede para escolher a tela na primeira conexão. 
 - **Arrastar para a janela:** o que você solta em cima da imagem vai para `Downloads\Hyperdesk` do outro PC.
 - Os dois PCs precisam da mesma versão nova. No Linux, copiar arquivos ainda não é lido (arraste para a janela) e os recebidos vão para `Downloads/Hyperdesk`.
 
+Se a imagem responder atrasada, a barra mostra quanto o outro PC leva para **codificar** cada quadro, e o botão **Codificador: automático / processador** troca na hora para um codificador sem a placa de vídeo (a escolha fica guardada por PC).
+
 ### Imagem nítida (teste)
 
 O botão **Imagem: padrão / nítida** na barra liga um motor próprio: o PC controlado captura o monitor pela placa de vídeo e manda em H.264 4:4:4 (texto colorido sem borrar). O botão só aparece quando o PC controlado é Windows, tem placa NVIDIA e o **FFmpeg 8** no `PATH` (`winget install Gyan.FFmpeg`). Não funciona com "Todas as telas".

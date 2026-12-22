@@ -233,7 +233,7 @@ async function onOffer(sdp) {
     if (e.channel.label === 'ctl') {
       ctl = e.channel;
       ctl.onmessage = onCtl;
-      ctl.addEventListener('open', () => { pausedSent = null; applyTabVisibility(); });
+      ctl.addEventListener('open', () => { pausedSent = null; applyTabVisibility(); restoreEncoder(); });
     }
     e.channel.onopen = maybeReady;
   };
@@ -441,6 +441,22 @@ $('#quality').onclick = (e) => {
   sendCtl({ t: 'quality', mode: quality });
   e.target.blur();
 };
+// guardado por PC: quem precisa do processador precisa sempre
+const encoderKey = () => `hmd-software-${hostInfo?.hostId || ''}`;
+let software = false;
+function showEncoder() { $('#encoder').textContent = software ? 'Codificador: processador' : 'Codificador: automático'; }
+$('#encoder').onclick = (e) => {
+  software = !software;
+  try { localStorage.setItem(encoderKey(), software ? '1' : '0'); } catch {}
+  showEncoder();
+  sendCtl({ t: 'encoder', software });
+  e.target.blur();
+};
+function restoreEncoder() {
+  try { software = localStorage.getItem(encoderKey()) === '1'; } catch {}
+  showEncoder();
+  if (software) sendCtl({ t: 'encoder', software });
+}
 let userMuted = false;
 $('#audio').onclick = (e) => {
   userMuted = !userMuted;
@@ -754,17 +770,21 @@ function startStats() {
     const decodeMs = decoded > 0 ? (d('totalDecodeTime') / decoded) * 1000 : 0;
     const dropped = d('framesDropped');
     const netMs = rtt != null ? (rtt * 1000) / 2 : 0;
-    const delay = Math.round(bufferMs + decodeMs + netMs);
+    // o que o outro PC gasta antes de mandar (só nas versões que informam)
+    const remoteMs = senderStats && Date.now() - senderStats.at < 6000 ? (senderStats.encMs || 0) + (senderStats.sendMs || 0) : 0;
+    const delay = Math.round(bufferMs + decodeMs + netMs + remoteMs);
     prev = v;
     if (!dt) return;
     const fps = Math.round(v.framesPerSecond || 0);
     const ss = senderStats && Date.now() - senderStats.at < 6000 ? senderStats : null;
     const limit = ss && LIMIT_TEXT[ss.reason];
     $('#stats').textContent = `${v.frameWidth}×${v.frameHeight} · ${fps} fps · ${mbps.toFixed(1)} Mb/s · atraso ~${delay} ms${codec ? ` · ${codec}` : ''}` +
+      (ss?.encMs != null ? ` · codificar ${ss.encMs} ms` : '') +
       (limit ? ` · ⚠ ${limit}` : '');
     $('#stats').title = `buffer ${Math.round(bufferMs)} ms · decodificar ${decodeMs.toFixed(1)} ms · rede ${Math.round(netMs)} ms` +
       ` · decodificador: ${v.decoderImplementation || '?'}${v.powerEfficientDecoder ? ' (placa de vídeo)' : ''}` +
-      (ss ? ` · outro PC: captura ${ss.cap} fps, envia ${ss.fps} fps, codificador ${ss.enc || '?'}${ss.hw ? ' (placa de vídeo)' : ' (processador)'}` : '');
+      (ss ? ` · outro PC: captura ${ss.cap} fps, envia ${ss.fps} fps, codificador ${ss.enc || '?'}${ss.hw ? ' (placa de vídeo)' : ' (processador)'}` +
+        `${ss.encMs != null ? `, codificar ${ss.encMs} ms, fila de envio ${ss.sendMs} ms` : ''}` : '');
     // aviso na barra quando o outro PC começa a ficar limitado (a barra aparece sozinha)
     if (limit && !lastLimit) flashBar();
     lastLimit = limit;
@@ -778,7 +798,8 @@ function startStats() {
         `(buffer ${Math.round(bufferMs)} [alvo ${Math.round(targetMs)}, mínimo ${Math.round(minMs)}], decodificar ${decodeMs.toFixed(1)}, ` +
         `rede ${Math.round(netMs)}; som ${Math.round(audioMs)}) · perdidos ${dropped} ` +
         `· decodificador ${v.decoderImplementation || '?'}${v.powerEfficientDecoder ? ' (hardware)' : ''}` +
-        (ss ? ` · outro PC: limite ${ss.reason}, envia ${ss.fps} fps, codificador ${ss.enc || '?'}${ss.hw ? ' (hardware)' : ''}` : ''));
+        (ss ? ` · outro PC: limite ${ss.reason}, envia ${ss.fps} fps, codificador ${ss.enc || '?'}${ss.hw ? ' (hardware)' : ''}` +
+          `, codificar ${ss.encMs ?? '?'} ms, fila ${ss.sendMs ?? '?'} ms` : ''));
     }
   }, 1000);
 }

@@ -183,6 +183,7 @@ function startSenderStats() {
   clearInterval(statsTimer);
   statsCount = 0;
   const myPc = pc;
+  let last = null;
   statsTimer = setInterval(async () => {
     if (!pc || !videoSender) return clearInterval(statsTimer);
     // só a tela principal: as vagas extras do "Espalhar telas" também são vídeo
@@ -194,23 +195,33 @@ function startSenderStats() {
       if (r.type === 'media-source' && r.kind === 'video') src = r;
     });
     if (!out) return;
+    // quanto cada quadro leva aqui antes de sair: codificando e na fila de envio (a barra do outro lado
+    // não enxergava isso, e é onde um codificador de placa pode segurar quadros)
+    const per = (total, count) => {
+      const n = (out[count] || 0) - (last?.[count] || 0);
+      // ao trocar de codificador os contadores recomeçam: nada de número negativo
+      return last && n > 0 ? Math.max(0, Math.round((((out[total] || 0) - (last[total] || 0)) / n) * 1000)) : 0;
+    };
+    const encMs = per('totalEncodeTime', 'framesEncoded');
+    const sendMs = per('totalPacketSendDelay', 'packetsSent');
+    last = out;
     // conta para o outro lado o que está segurando o vídeo daqui (aparece na barra de quem controla)
     if (ctl?.readyState === 'open') {
       try {
         ctl.send(JSON.stringify({
           t: 'sstats', reason: out.qualityLimitationReason || 'none',
           fps: Math.round(out.framesPerSecond || 0), cap: Math.round(src?.framesPerSecond || 0),
-          enc: out.encoderImplementation || '', hw: !!out.powerEfficientEncoder,
+          enc: out.encoderImplementation || '', hw: !!out.powerEfficientEncoder, encMs, sendMs,
         }));
       } catch {}
     }
     statsCount++;
     // no log: as 3 primeiras e, com limitação, uma a cada 10 s
     const limited = out.qualityLimitationReason && out.qualityLimitationReason !== 'none';
-    if (statsCount > 3 && (!limited || statsCount % 5)) return;
+    if (statsCount > 3 && ((!limited && encMs + sendMs < 30) || statsCount % 5)) return;
     api.send('hmd:log', `envio: captura ${Math.round(src?.framesPerSecond || 0)} fps → enviado ${Math.round(out.framesPerSecond || 0)} fps ` +
       `${out.frameWidth}x${out.frameHeight} · limite: ${out.qualityLimitationReason || '-'} · codificador: ${out.encoderImplementation || '?'}` +
-      `${out.powerEfficientEncoder ? ' (hardware)' : ''}`);
+      `${out.powerEfficientEncoder ? ' (hardware)' : ''} · codificar ${encMs} ms · fila ${sendMs} ms`);
   }, 2000);
 }
 
@@ -277,6 +288,10 @@ function onCtl(data) {
     applyPause();
     return;
   }
+  if (m.t === 'encoder') {
+    setSoftware(!!m.software);
+    return;
+  }
   if (m.t === 'quality' && videoSender?.track) {
     quality = m.mode === 'detail' ? 'detail' : 'motion';
     videoSender.track.contentHint = quality;
@@ -292,6 +307,26 @@ function onCtl(data) {
     return;
   }
   api.send('hmd:host-ctl', data);
+}
+
+// "Codificador: processador": troca o H.264 (que o Chromium pode entregar à placa de vídeo) pelo VP8, que
+// é sempre feito no processador. Troca na hora, sem renegociar (os dois já estão na oferta).
+function setSoftware(on) {
+  return withParams(async () => {
+    if (!videoSender) return;
+    try {
+      const p = videoSender.getParameters();
+      if (!p.encodings?.length) return;
+      const vp8 = p.codecs.find((c) => c.mimeType.toLowerCase() === 'video/vp8');
+      if (on && !vp8) return api.send('hmd:log', 'codificador de processador: VP8 não disponível nesta conexão');
+      if (on) p.encodings[0].codec = { mimeType: vp8.mimeType, clockRate: vp8.clockRate, ...(vp8.sdpFmtpLine ? { sdpFmtpLine: vp8.sdpFmtpLine } : {}) };
+      else delete p.encodings[0].codec;
+      await videoSender.setParameters(p);
+      api.send('hmd:log', `codificador: ${on ? 'processador (VP8)' : 'automático'}`);
+    } catch (e) {
+      api.send('hmd:log', `trocar codificador: ${e.message}`);
+    }
+  });
 }
 
 let paused = false;
