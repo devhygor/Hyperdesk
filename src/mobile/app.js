@@ -200,7 +200,10 @@ function lost() {
     retryTimer = setTimeout(connect, 400 * 2 ** retries++);
     return;
   }
-  fail(was ? 'A conexão foi encerrada.' : `Não consegui conectar a ${addr(pc)}. O Hyperdesk está aberto nesse PC e o celular está no mesmo Wi-Fi?`);
+  if (was) return fail('A conexão foi encerrada.');
+  const away = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\.ts\.net$/i.test(pc.host); // endereço do Tailscale
+  fail(`Não consegui conectar a ${addr(pc)}. O Hyperdesk está aberto nesse PC e ` +
+    (away ? 'o Tailscale está ligado nele e no celular?' : 'o celular está no mesmo Wi-Fi?'));
 }
 
 $('#retry').onclick = () => { retries = 0; connect(); };
