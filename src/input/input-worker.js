@@ -73,6 +73,8 @@ function handleInput(str) {
       if (entry) injector.key(m.c, entry, !!m.d);
       break;
     }
+    // texto pronto (teclado do celular): o caractere chega certo seja qual for o layout deste PC
+    case 'x': if (typeof m.x === 'string') injector.text(m.x.slice(0, 2000)); break;
     case 'release': injector.releaseAll(); break;
   }
 }

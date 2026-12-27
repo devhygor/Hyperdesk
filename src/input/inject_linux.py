@@ -8,19 +8,24 @@ Mesmo protocolo do inject.ps1 do Windows, uma linha por comando:
   W delta          roda vertical (120 = um clique; positivo = para cima)
   H delta          roda horizontal (positivo = para a direita)
   K codigo _ 1|0   tecla pelo código evdev (KEY_*)
+  T base64         digita um texto (UTF-8) com as teclas do layout do sistema (ver "texto" abaixo)
 
 Modos:
   xtest  - X11 (ou apps XWayland), via libXtst
   uinput - Wayland (ou qualquer sessão), cria um teclado e um "tablet" virtuais em /dev/uinput;
            precisa de permissão de escrita em /dev/uinput (ver README)
 """
+import base64
 import ctypes
 import ctypes.util
 import fcntl
 import os
+import re
 import struct
+import subprocess
 import sys
 import time
+import unicodedata
 
 
 class XTest:
@@ -161,6 +166,147 @@ class UInput:
             self._emit(self.kbd, (EV_KEY, code, 1 if down else 0))
 
 
+# ---- texto (teclado do celular)
+# No Linux não dá para injetar um caractere direto: só teclas. Aqui cada caractere vira a combinação que o
+# produz no layout em uso (ABNT2, americano ou americano internacional), com os acentos pelas teclas mortas.
+# O que o layout não tem sai sem acento ou é pulado.
+SHIFT, ALTGR, SPACE = 42, 100, 57
+COMBINING = {'\u0301': 'agudo', '\u0300': 'grave', '\u0303': 'til', '\u0302': 'circunflexo', '\u0308': 'trema'}
+PLAIN = {'“': '"', '”': '"', '‘': "'", '’': "'", '–': '-', '—': '-', '…': '...', '\u00a0': ' '}
+
+
+def build_layout(name):
+    """caractere -> (código, shift, altgr); acento -> idem (tecla morta)"""
+    keys, dead = {}, {}
+
+    def row(first, plain, shifted):
+        for i, (a, b) in enumerate(zip(plain, shifted)):
+            keys[a] = (first + i, 0, 0)
+            keys[b] = (first + i, 1, 0)
+
+    row(16, 'qwertyuiop', 'QWERTYUIOP')
+    row(30, 'asdfghjkl', 'ASDFGHJKL')
+    row(44, 'zxcvbnm,.', 'ZXCVBNM<>')
+    keys.update({' ': (SPACE, 0, 0), '\n': (28, 0, 0), '\t': (15, 0, 0)})
+    if name == 'br':
+        row(2, '1234567890-=', '!@#$%\0&*()_+')
+        keys.update({"'": (41, 0, 0), '"': (41, 1, 0), 'ç': (39, 0, 0), 'Ç': (39, 1, 0),
+                     '[': (27, 0, 0), '{': (27, 1, 0), 'ª': (27, 0, 1), ']': (43, 0, 0), '}': (43, 1, 0), 'º': (43, 0, 1),
+                     '\\': (86, 0, 0), '|': (86, 1, 0), ';': (53, 0, 0), ':': (53, 1, 0), '/': (89, 0, 0), '?': (89, 1, 0)})
+        dead.update({'agudo': (26, 0, 0), 'grave': (26, 1, 0), 'til': (40, 0, 0), 'circunflexo': (40, 1, 0),
+                     'trema': (7, 1, 0)})
+    else:
+        row(2, '1234567890-=', '!@#$%^&*()_+')
+        row(26, '[]', '{}')
+        row(39, ";'`", ':"~')
+        row(43, '\\', '|')
+        row(53, '/', '?')
+        if name == 'us-intl':
+            dead.update({'agudo': (40, 0, 0), 'trema': (40, 1, 0), 'grave': (41, 0, 0), 'til': (41, 1, 0),
+                         'circunflexo': (7, 1, 0)})
+            keys.update({'ç': (51, 0, 1), 'Ç': (51, 1, 1)})
+            for c in '\'"`~^':
+                del keys[c]
+    keys.pop('\0', None)
+    return keys, dead
+
+
+def detect_layout():
+    def run(*cmd):
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=2).stdout
+        except Exception:  # noqa: BLE001
+            return ''
+
+    def read(path):
+        try:
+            with open(os.path.expanduser(path), encoding='utf-8') as f:
+                return f.read()
+        except OSError:
+            return ''
+
+    def x11():
+        out = run('setxkbmap', '-query')
+        m, v = re.search(r'layout:\s*(\w+)', out), re.search(r'variant:\s*([\w-]+)', out)
+        return (m.group(1), v.group(1) if v else '') if m else None
+
+    def gnome():
+        for key in ('mru-sources', 'sources'):  # a primeira de mru-sources é a que está em uso
+            m = re.search(r"\('xkb', '(\w+)(?:\+([\w-]+))?'\)", run('gsettings', 'get', 'org.gnome.desktop.input-sources', key))
+            if m:
+                return m.group(1), m.group(2) or ''
+        return None
+
+    def files():
+        m = re.search(r'^LayoutList=(\w+)', read('~/.config/kxkbrc'), re.M)  # KDE
+        if m:
+            return m.group(1), ''
+        text = read('/etc/default/keyboard') or read('/etc/X11/xorg.conf.d/00-keyboard.conf')
+        m = re.search(r'XKBLAYOUT="?(\w+)|"XkbLayout"\s+"(\w+)', text)
+        v = re.search(r'XKBVARIANT="?([\w-]+)|"XkbVariant"\s+"([\w-]+)', text)
+        return (m.group(1) or m.group(2), (v.group(1) or v.group(2)) if v else '') if m else None
+
+    wayland = os.environ.get('XDG_SESSION_TYPE') == 'wayland' or bool(os.environ.get('WAYLAND_DISPLAY'))
+    for find in ((gnome, files) if wayland else (x11, gnome, files)):
+        found = find()
+        if found:
+            break
+    else:
+        found = ('br' if os.environ.get('LANG', '').startswith('pt_BR') else 'us', '')
+    if found[0] == 'br':
+        return 'br'
+    return 'us-intl' if 'intl' in found[1] else 'us'
+
+
+class Typist:
+    def __init__(self, inj):
+        self.inj = inj
+        self.at = None  # quando o layout foi conferido
+        self.name = None
+
+    def refresh(self):
+        # a pessoa pode trocar de layout: confere de novo depois de um tempo sem digitar
+        if self.at is None or time.monotonic() - self.at > 30:
+            name = detect_layout()
+            if name != self.name:
+                self.name = name
+                self.keys, self.dead = build_layout(name)
+        self.at = time.monotonic()
+
+    def press(self, combo):
+        code, shift, altgr = combo
+        mods = [m for m, on in ((SHIFT, shift), (ALTGR, altgr)) if on]
+        for m in mods:
+            self.inj.key(m, True)
+        self.inj.key(code, True)
+        self.inj.key(code, False)
+        for m in reversed(mods):
+            self.inj.key(m, False)
+        time.sleep(0.002)
+
+    def char(self, c):
+        if c in self.keys:
+            return self.press(self.keys[c])
+        parts = unicodedata.normalize('NFD', c)
+        accent = self.dead.get(COMBINING.get(parts[1])) if len(parts) == 2 else None
+        if accent and parts[0] in self.keys:
+            self.press(accent)
+            return self.press(self.keys[parts[0]])
+        # o acento sozinho (~, ^, `) numa tecla morta sai com espaço depois
+        alone = self.dead.get({'~': 'til', '^': 'circunflexo', '`': 'grave', "'": 'agudo', '"': 'trema'}.get(c))
+        if alone:
+            self.press(alone)
+            return self.press(self.keys[' '])
+        if parts[0] != c and parts[0] in self.keys:
+            self.press(self.keys[parts[0]])
+
+    def type(self, text):
+        self.refresh()
+        for c in unicodedata.normalize('NFC', text):
+            for x in PLAIN.get(c, c):
+                self.char(x)
+
+
 def pick():
     wayland = bool(os.environ.get('WAYLAND_DISPLAY')) or os.environ.get('XDG_SESSION_TYPE') == 'wayland'
     uinput_ok = os.access('/dev/uinput', os.W_OK)
@@ -190,6 +336,7 @@ def main():
     # no Wayland o XTest só alcança apps XWayland: conta como "parcial" para o app oferecer liberar o uinput
     extra = ' sem-uinput' if wayland and inj.name == 'xtest' else ''
     print('ready', inj.name, 'wayland' if wayland else 'x11', extra.strip(), flush=True)
+    typist = Typist(inj)
     for line in sys.stdin:
         p = line.split()
         if not p:
@@ -206,6 +353,8 @@ def main():
                 inj.wheel(int(p[1]), True)
             elif c == 'K':
                 inj.key(int(p[1]), p[3] == '1')
+            elif c == 'T':
+                typist.type(base64.b64decode(p[1]).decode('utf-8'))
             elif c == 'L':
                 inj.layout(int(p[1]), int(p[2]), int(p[3]), int(p[4]))
         except Exception as e:  # noqa: BLE001

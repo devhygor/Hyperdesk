@@ -136,6 +136,31 @@ A **seta local** vem ligada: a seta deste PC aparece por cima da imagem e anda s
 
 Se o outro PC não estiver dando conta, a barra aparece sozinha com um aviso: **⚠ CPU do outro PC no limite** (ele está codificando o vídeo pelo processador, comum em notebook, principalmente na bateria ou no modo economia) ou **⚠ rede lenta** (Wi-Fi fraco ou ocupado). No modo **Fluidez** o vídeo baixa um pouco a resolução nessas horas para continuar rápido; no modo **Nitidez** ele segura a resolução e perde quadros.
 
+### Pelo iPhone
+
+Não tem nada para baixar na App Store: o próprio PC entrega o app para o celular.
+
+1. Com o iPhone no mesmo Wi-Fi, aponte a câmera para o QR code em **Controlar pelo celular**, na janela do Hyperdesk do PC. Ele já conecta, porque o QR code leva o código de acesso.
+2. Para virar um app em tela cheia, no Safari toque em **Compartilhar → Adicionar à Tela de Início**. Um ícone só serve para todos os PCs da casa: a lista mostra os que estão com o Hyperdesk aberto.
+3. Defina uma **senha fixa** nos PCs e marque "Lembrar" no celular para entrar sem digitar o código e reconectar sozinho.
+
+| Gesto | Modo Touchpad | Modo Toque |
+|---|---|---|
+| Um toque | clica onde está a seta | clica onde você tocou |
+| Deslizar um dedo | move a seta | rola a página |
+| Deslizar dois dedos | rola a página | move a imagem ampliada (sem zoom, rola) |
+| Segurar, ou toque com dois dedos | botão direito | botão direito |
+| Tocar e, no segundo toque, deslizar | arrasta | arrasta |
+| Abrir ou fechar dois dedos | zoom | zoom |
+
+**Teclado** abre o teclado do iPhone, com acentos, e uma fileira com Esc, Tab, Ctrl, Alt, Win e setas. Ctrl, Shift, Alt e Win valem para a próxima tecla.
+
+- O ícone abre pelo PC em que foi criado: crie a partir de um PC que fica ligado. Se o IP dele mudar, aponte para o QR code de novo.
+- Fora de casa, use o Tailscale no iPhone e no PC e escolha o endereço marcado "(Tailscale)" embaixo do QR code.
+- Num PC Linux, os acentos dependem do layout do teclado dele: funcionam no ABNT2 e no americano internacional; no americano comum saem sem acento.
+- Ainda não há troca de arquivos nem "Espalhar telas" pelo celular. O texto copiado no PC vai para o celular em **Mais → Copiar no celular o texto do PC**.
+- A página vai pela rede de casa sem criptografia (http); o vídeo, o mouse e o teclado vão cifrados pelo WebRTC. Não use numa rede em que você não confia.
+
 ### Vários PCs ao mesmo tempo (abas)
 
 Cada PC que você conecta abre numa **aba** da mesma janela, até 10 ao mesmo tempo. Clique em **+** na barra de abas para conectar em mais um, e use o ✕ (ou o botão do meio do mouse) para desconectar daquele PC. `Ctrl+Alt+PageUp` / `Ctrl+Alt+PageDown` troca de aba sem tirar a mão do teclado. Os outros atalhos continuam indo para o PC remoto.
@@ -187,6 +212,7 @@ Os logs ficam em `%APPDATA%\Hyperdesk\logs` no Windows e em `~/.config/Hyperdesk
 |---|---|
 | Descoberta | UDP broadcast na porta 47811 a cada 2 s |
 | Sinalização | WebSocket na porta 47810 (servidor dentro do app) |
+| Celular | Página servida em http na mesma porta (`src/mobile.js` e `src/mobile/`), que usa a mesma sinalização e o mesmo WebRTC |
 | Autenticação | O segredo não passa pela rede: o cliente deriva `PBKDF2(segredo, salt)` e devolve `HMAC(chave, nonce)`. Depois de 5 erros, o IP fica bloqueado por 5 min. O código muda a cada sessão |
 | Vídeo e som | WebRTC P2P (DTLS), H.264 preferido (codificação por hardware), até 60 fps / 30 Mb/s, resolução cheia. Som do sistema só no Windows |
 | Mouse e teclado (Windows) | Canal de dados do WebRTC → `src/input/inject.ps1` (C# via Add-Type): `SetCursorPos` + `SendInput` por scancode (ABNT2 → ABNT2 sem tradução) |

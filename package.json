@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
+    "qrcode-generator": "^2.0.4",
     "ws": "^8.23.0"
   },
   "devDependencies": {

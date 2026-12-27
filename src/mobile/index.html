@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Hyperdesk">
+  <meta name="theme-color" content="#0b0d12">
+  <meta name="format-detection" content="telephone=no">
+  <title>Hyperdesk</title>
+  <link rel="manifest" href="/app.webmanifest">
+  <link rel="icon" href="/icon.png">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- lista de PCs -->
+  <main id="home" class="page">
+    <header>
+      <img src="/icon.png" alt="" width="44" height="44">
+      <div>
+        <h1>Hyperdesk</h1>
+        <p class="muted">Controle os PCs da sua casa</p>
+      </div>
+    </header>
+    <div id="pcs"></div>
+    <form id="addForm">
+      <input id="addHost" type="text" placeholder="Outro IP (ex.: 192.168.0.20)" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="go">
+      <button>Conectar</button>
+    </form>
+    <p id="installTip" class="tip hidden">Para usar como app em tela cheia, toque em <b>Compartilhar</b> e em <b>Adicionar à Tela de Início</b>.</p>
+  </main>
+
+  <!-- conectando / senha / erro -->
+  <section id="gate" class="page hidden">
+    <form id="authForm" class="hidden">
+      <h2 id="authTitle"></h2>
+      <p class="muted">Digite o código de 6 dígitos que aparece no PC ou a senha fixa dele.</p>
+      <p id="authError" class="error hidden">Código ou senha errados. Tente de novo.</p>
+      <input id="secret" type="password" autocomplete="current-password" placeholder="Código ou senha fixa" enterkeyhint="go">
+      <label class="check"><input id="remember" type="checkbox"> Lembrar a senha fixa neste celular</label>
+      <button class="primary">Entrar</button>
+      <button type="button" class="back">Voltar</button>
+    </form>
+    <div id="statusBox">
+      <div id="spinner"></div>
+      <p id="statusText"></p>
+      <button id="retry" class="primary hidden">Tentar de novo</button>
+      <button type="button" class="back">Voltar</button>
+    </div>
+  </section>
+
+  <!-- tela do PC -->
+  <section id="viewer" class="hidden">
+    <div id="stage">
+      <video id="v" autoplay playsinline muted></video>
+      <svg id="cursor" width="20" height="24" viewBox="0 0 20 24" aria-hidden="true"><path d="M2 1.5v17l4.4-4 2.9 6.8 3-1.3-2.9-6.6h6z"/></svg>
+    </div>
+    <div id="toast" class="hidden" role="status"></div>
+    <textarea id="typing" aria-label="Digitar no PC" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false"></textarea>
+
+    <div id="menu" class="hidden">
+      <label id="screensRow" class="hidden">Tela <select id="screens"></select></label>
+      <div class="grid">
+        <button data-combo="ControlLeft+KeyC">Copiar</button>
+        <button data-combo="ControlLeft+KeyV">Colar</button>
+        <button data-combo="ControlLeft+KeyZ">Desfazer</button>
+        <button data-combo="ControlLeft+KeyA">Selecionar tudo</button>
+        <button data-combo="AltLeft+Tab">Alt+Tab</button>
+        <button data-combo="MetaLeft+KeyD">Área de trabalho</button>
+        <button data-combo="AltLeft+F4">Alt+F4</button>
+        <button data-combo="ControlLeft+ShiftLeft+Escape">Gerenciador</button>
+      </div>
+      <div class="grid two">
+        <button id="audio">Som: desligado</button>
+        <button id="quality">Imagem: fluida</button>
+        <button id="clip" disabled>Copiar no celular o texto do PC</button>
+        <button id="help">Ajuda dos gestos</button>
+      </div>
+      <button id="leave" class="danger">Desconectar</button>
+    </div>
+
+    <div id="keys" class="hidden">
+      <button data-key="Escape">Esc</button>
+      <button data-key="Tab">Tab</button>
+      <button data-mod="ControlLeft">Ctrl</button>
+      <button data-mod="ShiftLeft">Shift</button>
+      <button data-mod="AltLeft">Alt</button>
+      <button data-mod="MetaLeft">Win</button>
+      <button data-key="ArrowLeft" aria-label="Seta para a esquerda">←</button>
+      <button data-key="ArrowDown" aria-label="Seta para baixo">↓</button>
+      <button data-key="ArrowUp" aria-label="Seta para cima">↑</button>
+      <button data-key="ArrowRight" aria-label="Seta para a direita">→</button>
+      <button data-key="Delete">Del</button>
+      <button data-key="Home">Home</button>
+      <button data-key="End">End</button>
+      <button data-key="PageUp">PgUp</button>
+      <button data-key="PageDown">PgDn</button>
+      <button data-key="F2">F2</button>
+      <button data-key="F5">F5</button>
+      <button data-key="F11">F11</button>
+      <button data-key="PrintScreen">Print</button>
+    </div>
+    <nav id="bar">
+      <button id="kb">Teclado</button>
+      <button id="mode"></button>
+      <button id="fit" class="hidden">Ver tudo</button>
+      <button id="more">Mais</button>
+    </nav>
+  </section>
+
+  <div id="helpBox" class="hidden">
+    <div>
+      <h2>Gestos</h2>
+      <h3>Modo touchpad</h3>
+      <p>Deslize um dedo para mover a seta. Toque para clicar, onde quer que o dedo esteja.</p>
+      <p>Dois dedos deslizando rolam a página.</p>
+      <h3>Modo toque</h3>
+      <p>Toque direto no que quer clicar. Um dedo deslizando rola a página; dois dedos movem a imagem ampliada.</p>
+      <h3>Nos dois</h3>
+      <p><b>Botão direito:</b> segure o dedo, ou toque com dois dedos.</p>
+      <p><b>Arrastar:</b> toque, e no segundo toque deslize sem soltar.</p>
+      <p><b>Zoom:</b> abra ou feche dois dedos.</p>
+      <button id="helpClose" class="primary">Entendi</button>
+    </div>
+  </div>
+
+  <script src="/sha256.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

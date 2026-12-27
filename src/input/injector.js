@@ -152,6 +152,12 @@ class Injector {
     this.track(`k${code}`, down, this.write(line(down ? 1 : 0)), line(0));
   }
 
+  // texto em UTF-8 (base64, para caber numa linha)
+  text(s) {
+    this.flushMove(true);
+    if (s) this.write(`T ${Buffer.from(s, 'utf8').toString('base64')}`);
+  }
+
   // solta tudo que ficou apertado (queda de conexão no meio de um Ctrl, por exemplo)
   releaseAll() {
     for (const [code, entry] of [...this.keysDown]) this.key(code, entry, false);
