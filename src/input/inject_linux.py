@@ -37,6 +37,7 @@ class XTest:
         x11.XOpenDisplay.restype = ctypes.c_void_p
         x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
         x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XkbGetState.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p]
         xt.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
         xt.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
         xt.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
@@ -51,6 +52,11 @@ class XTest:
 
     def layout(self, *a):
         pass
+
+    def group(self):
+        state = (ctypes.c_ubyte * 32)()  # XkbStateRec: o primeiro byte é o grupo (layout) ativo
+        self.x11.XkbGetState(self.d, 0x0100, state)
+        return state[0]
 
     def move(self, x, y):
         self.xt.XTestFakeMotionEvent(self.d, -1, x, y, 0)
@@ -211,7 +217,7 @@ def build_layout(name):
     return keys, dead
 
 
-def detect_layout():
+def detect_layout(group=None):
     def run(*cmd):
         try:
             return subprocess.run(cmd, capture_output=True, text=True, timeout=2).stdout
@@ -227,8 +233,13 @@ def detect_layout():
 
     def x11():
         out = run('setxkbmap', '-query')
-        m, v = re.search(r'layout:\s*(\w+)', out), re.search(r'variant:\s*([\w-]+)', out)
-        return (m.group(1), v.group(1) if v else '') if m else None
+        m, v = re.search(r'layout:\s*(\S+)', out), re.search(r'variant:\s*(\S+)', out)
+        if not m:
+            return None
+        names, variants = m.group(1).split(','), (v.group(1) if v else '').split(',')
+        i = group() if group else 0  # com vários layouts, o que está em uso agora
+        i = i if i < len(names) else 0
+        return names[i], variants[i] if i < len(variants) else ''
 
     def gnome():
         for key in ('mru-sources', 'sources'):  # a primeira de mru-sources é a que está em uso
@@ -266,8 +277,8 @@ class Typist:
 
     def refresh(self):
         # a pessoa pode trocar de layout: confere de novo depois de um tempo sem digitar
-        if self.at is None or time.monotonic() - self.at > 30:
-            name = detect_layout()
+        if self.at is None or time.monotonic() - self.at > 3:
+            name = detect_layout(getattr(self.inj, 'group', None))
             if name != self.name:
                 self.name = name
                 self.keys, self.dead = build_layout(name)

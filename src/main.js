@@ -339,12 +339,14 @@ function startServer() {
           console.log('[servidor] o mesmo PC reconectou: trocando a sessão antiga pela nova');
           endSession();
         }
-        session = { sid: ++sessionSeq, ws, send, peer: String(m.name || 'Outro PC').slice(0, 60), ip, screens: [], current: null };
+        const mine = session = { sid: ++sessionSeq, ws, send, peer: String(m.name || 'Outro PC').slice(0, 60), ip, screens: [], current: null };
         try {
-          session.screens = await listScreens();
+          mine.screens = await listScreens();
         } catch (e) {
           console.error('[telas]', e);
         }
+        // enquanto as telas eram listadas, esta conexão caiu ou o mesmo aparelho entrou de novo
+        if (session !== mine) return ws.close();
         const first = session.screens.find((s) => s.primary) || session.screens[0];
         if (!first) { send({ type: 'error', reason: 'noscreen' }); return ws.close(); }
         send({ type: 'auth-ok', via, screens: publicScreens(), current: first.sourceId, canVirtual: CAN_VIRTUAL, typing: true });
@@ -1358,6 +1360,12 @@ app.whenReady().then(() => {
     changed: (u) => { mainWin?.webContents.send('hmd:update', u); updateTray(); },
     clicked: showMain,
   });
+  // o IP mudou (outro Wi-Fi, roteador reiniciado): atualiza o endereço e o QR code na janela
+  let lastIps = JSON.stringify(myIps());
+  setInterval(() => {
+    const ips = JSON.stringify(myIps());
+    if (ips !== lastIps) { lastIps = ips; pushState(); }
+  }, 5000);
   // o injetor demora um pouco a subir; atualiza o aviso de "controle indisponível" na tela
   setTimeout(pushState, 4000);
   console.log(`[Hyperdesk] ${myName()} pronto na porta ${PORT}`);

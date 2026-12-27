@@ -58,7 +58,7 @@ function renderPcs() {
     x.textContent = '✕';
     x.setAttribute('aria-label', `Esquecer ${p.name}`);
     x.onclick = () => {
-      recent = recent.filter((r) => r.id !== p.id);
+      recent = store.get('recent', []).filter((r) => r.id !== p.id);
       store.set('recent', recent);
       forgetKey(p.id);
       renderPcs();
@@ -166,6 +166,8 @@ function drop() {
   try { w?.close(); } catch {}
   video.srcObject = null;
   $('#sound')?.remove();
+  clipText = ''; // o texto era do PC anterior
+  $('#clip').disabled = true;
 }
 
 function connect() {
@@ -243,7 +245,7 @@ async function onMsg(m) {
       if (fixedPass && via === 'typed' && $('#remember').checked) saveKey();
       canType = !!m.typing;
       const me = { id: host.hostId, name: host.hostName, host: pc.host, port: pc.port };
-      recent = [me, ...recent.filter((r) => r.id !== me.id)].slice(0, 8);
+      recent = [me, ...store.get('recent', []).filter((r) => r.id !== me.id)].slice(0, 8);
       store.set('recent', recent);
       fillScreens(m.screens, m.current);
       status('Abrindo a tela…');

@@ -157,7 +157,7 @@ Não tem nada para baixar na App Store: o próprio PC entrega o app para o celul
 
 - O ícone abre pelo PC em que foi criado: crie a partir de um PC que fica ligado. Se o IP dele mudar, aponte para o QR code de novo.
 - Fora de casa, use o Tailscale no iPhone e no PC e escolha o endereço marcado "(Tailscale)" embaixo do QR code.
-- Num PC Linux, os acentos dependem do layout do teclado dele: funcionam no ABNT2 e no americano internacional; no americano comum saem sem acento.
+- Num PC Linux, os acentos dependem do layout do teclado dele: funcionam no ABNT2 e no americano internacional; no americano comum saem sem acento. Emoji e letras que o layout não tem são ignorados.
 - Ainda não há troca de arquivos nem "Espalhar telas" pelo celular. O texto copiado no PC vai para o celular em **Mais → Copiar no celular o texto do PC**.
 - A página vai pela rede de casa sem criptografia (http); o vídeo, o mouse e o teclado vão cifrados pelo WebRTC. Não use numa rede em que você não confia.
 
