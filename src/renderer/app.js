@@ -71,6 +71,9 @@ async function renderMobile() {
     b.onclick = () => { mobileIp = a.address; renderMobile(); };
     box.appendChild(b);
   }
+  $('#mobileHint').textContent = list.find((a) => a.address === mobileIp).tailscale
+    ? 'Funciona em casa e fora dela, com o Tailscale ligado no celular. Para entrar de fora, defina uma senha fixa: o código muda.'
+    : 'O celular precisa estar no mesmo Wi-Fi.' + (list.some((a) => a.tailscale) ? ' Para usar também fora de casa, escolha o endereço do Tailscale.' : '');
   const url = `${base(mobileIp)}/#codigo=${st.code}`;
   if (url === qrShown) return;
   qrShown = url;

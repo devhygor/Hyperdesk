@@ -14,6 +14,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const dgram = require('dgram');
 const http = require('http');
+const net = require('net');
 const { WebSocketServer, WebSocket } = require('ws');
 const { WinHelper } = require('./input/winhelper');
 const updater = require('./updater');
@@ -275,7 +276,7 @@ function startServer() {
   // a mesma porta atende a sinalização (WebSocket) e a página para celular (src/mobile.js)
   const server = http.createServer(mobile.handler({
     enabled: () => settings.allowIncoming,
-    pcs: () => [{ id: settings.deviceId, name: myName(), self: true }, ...peerList()],
+    pcs: () => [{ id: settings.deviceId, name: myName(), self: true }, ...peerList(true)],
   }));
   wss = new WebSocketServer({ server, maxPayload: 1 << 20 }); // repassa os erros do servidor http
   server.listen(PORT);
@@ -824,7 +825,7 @@ function openViewerTransfer(tab, key, id) {
 }
 
 // ---------------------------------------------------------------- descoberta na rede local
-const peers = new Map(); // id -> { id, name, port, address, seen }
+const peers = new Map(); // id -> { id, name, port, address, tailscale, seen }
 let udp = null;
 
 function broadcastAddrs() {
@@ -848,6 +849,8 @@ function startDiscovery() {
     peers.set(m.id, {
       id: m.id, name: String(m.name || '').slice(0, 60), port: m.port | 0,
       address: prev?.address && Date.now() - prev.seen < 5000 ? prev.address : rinfo.address,
+      // só para o celular fora de casa (src/mobile.js); versões antigas não mandam
+      tailscale: net.isIPv4(m.tailscale) && mobile.isTailscale(m.tailscale) ? m.tailscale : null,
       seen: Date.now(),
     });
     if (!prev) pushPeers();
@@ -856,7 +859,8 @@ function startDiscovery() {
 
   setInterval(() => {
     if (!settings.allowIncoming) return;
-    const msg = Buffer.from(JSON.stringify({ app: APP_ID, v: 1, id: settings.deviceId, name: myName(), port: PORT }));
+    const tailscale = myIps().find((i) => mobile.isTailscale(i.address))?.address;
+    const msg = Buffer.from(JSON.stringify({ app: APP_ID, v: 1, id: settings.deviceId, name: myName(), port: PORT, tailscale }));
     for (const addr of broadcastAddrs()) udp.send(msg, DISCOVERY_PORT, addr, () => {});
   }, 2000);
 
@@ -867,7 +871,8 @@ function startDiscovery() {
   }, 3000);
 }
 
-const peerList = () => [...peers.values()].map(({ id, name, port, address }) => ({ id, name, port, address }));
+const peerList = (withTailscale) => [...peers.values()].map(({ id, name, port, address, tailscale }) =>
+  ({ id, name, port, address, ...(withTailscale && { tailscale }) }));
 function pushPeers() { mainWin?.webContents.send('hmd:peers', peerList()); }
 
 // ---------------------------------------------------------------- janelas
