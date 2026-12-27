@@ -18,6 +18,7 @@ const REASONS = {
   locked: 'Muitas tentativas erradas. Espere 5 minutos e tente de novo.',
   noscreen: 'O PC não encontrou nenhuma tela para mostrar.',
   capture: 'O PC não conseguiu capturar a tela.',
+  old: 'Esse PC está com uma versão mais nova. Feche e abra este app de novo a partir de um PC atualizado.',
 };
 
 // ---------------------------------------------------------------- lista de PCs
@@ -94,6 +95,7 @@ function page(name) {
 function status(text, { spinner = true, retry = false } = {}) {
   page('gate');
   show('#authForm', false);
+  show('#oldBox', false);
   show('#statusBox', true);
   show('#spinner', spinner);
   show('#retry', retry);
@@ -133,11 +135,12 @@ function forgetKey(id) { const k = store.get('keys', {}); delete k[id]; store.se
 let pc = null;        // o PC escolhido { host, port, name }
 let ws = null;
 let rtc = null;
-let host = null;      // o "challenge" do PC
+let link = null;      // entrada segura e mensagens seladas (src/pake/pake.js)
+let legacy = false;   // PC em versão antiga, e a pessoa aceitou conectar assim mesmo
+let host = null;      // o "hello" do PC ("challenge" nas versões antigas)
 let key = null;
 let via = null;       // como a chave entrou nesta tentativa: 'saved' | 'link' | 'typed' | 'again'
 let fixedPass = false; // entrou com a senha fixa: dá para reconectar sozinho (o código muda a cada sessão)
-const MIN_ITER = 120_000; // PBKDF2_ITER do src/main.js
 let linkCode = null;   // código que veio no QR code
 let live = false;      // imagem na tela
 let retries = 0;
@@ -146,7 +149,7 @@ let ch = {};           // canais de dados: input, move, ctl
 let canType = false;
 let chain = Promise.resolve();
 
-const sendWs = (m) => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
+const sendWs = (m) => link?.send(m);
 
 // code: só o do QR code, e só para o PC que o mostrou. Aberto outro PC, ele é esquecido: não pode ir para um
 // PC falso que se anuncie na rede
@@ -164,7 +167,7 @@ function drop() {
   releaseAll();
   live = false;
   const [w, r] = [ws, rtc];
-  ws = rtc = null; // antes de fechar: os avisos de fechamento são ignorados
+  ws = rtc = link = null; // antes de fechar: os avisos de fechamento são ignorados
   ch = {};
   try { r?.close(); } catch {}
   try { w?.close(); } catch {}
@@ -178,14 +181,23 @@ function connect() {
   drop();
   host = null;
   via = null;
+  legacy = false;
   status(`Conectando a ${pc.name || pc.host}…`);
   let me;
-  try { me = ws = new WebSocket(`ws://${pc.host}:${pc.port}`); } catch { return fail('Endereço inválido.'); }
+  try { me = ws = new WebSocket(`ws://${pc.host}:${pc.port}/?v=${Pake.VERSION}`); } catch { return fail('Endereço inválido.'); }
   const timer = setTimeout(() => { if (ws === me && !host) lost(); }, 8000);
+  link = new Pake.Client((raw) => { if (me.readyState === 1) me.send(raw); });
   me.onmessage = (e) => {
-    let m;
-    try { m = JSON.parse(e.data); } catch { return; }
-    chain = chain.then(() => (ws === me ? onMsg(m) : null)).catch((err) => console.error(err));
+    chain = chain.then(() => {
+      if (ws !== me) return null;
+      let m;
+      try { m = link.receive(e.data); } catch (err) {
+        console.error(err);
+        fixedPass = false;
+        return fail('A resposta não veio do PC certo ou foi alterada no caminho. A conexão foi encerrada por segurança.');
+      }
+      return m && onMsg(m);
+    }).catch((err) => console.error(err));
   };
   me.onclose = () => { clearTimeout(timer); chain = chain.then(() => { if (ws === me) lost(); }); };
 }
@@ -214,10 +226,13 @@ $('#retry').onclick = () => { retries = 0; connect(); };
 for (const b of document.querySelectorAll('.back')) b.onclick = () => { drop(); page('home'); };
 $('#leave').onclick = () => { drop(); page('home'); };
 
-function prove(k, how) {
+// kind: 'code' ou 'password' (o PC confere só o que foi pedido)
+function prove(k, how, kind) {
   key = k;
   via = how;
-  sendWs({ type: 'auth', proof: hex(Sha.hmac(k, utf8(host.nonce))), name: /iPad|Macintosh/.test(navigator.userAgent) ? 'iPad' : /Android/.test(navigator.userAgent) ? 'Celular Android' : 'iPhone' });
+  const name = /iPad|Macintosh/.test(navigator.userAgent) ? 'iPad' : /Android/.test(navigator.userAgent) ? 'Celular Android' : 'iPhone';
+  if (legacy) return sendWs({ type: 'auth', proof: hex(Sha.hmac(k, utf8(host.nonce))), name });
+  link.prove(k, kind, name);
 }
 const derive = (secret) => Sha.pbkdf2(utf8(normalizeSecret(secret)), unhex(host.salt), Math.min(host.iter, 2_000_000));
 
@@ -227,21 +242,42 @@ $('#authForm').onsubmit = (e) => {
   if (!s.trim() || !host) return;
   $('#secret').blur();
   status('Verificando…');
-  setTimeout(() => { if (host) prove(derive(s), 'typed'); }, 30); // deixa a tela atualizar antes da conta
+  setTimeout(() => { if (host) prove(derive(s), 'typed', Pake.viaOf(s)); }, 30); // deixa a tela atualizar antes da conta
 };
+
+// O PC respondeu como versão antiga. Se ele já entrou com a proteção nova antes, isso é sinal de alguém na
+// rede se passando por ele para receber a prova antiga (que dá para quebrar): não deixa seguir
+function onOldHost(m) {
+  // o id da resposta pode ser inventado: vale também o do PC escolhido na lista e o endereço
+  if ([m.hostId, pc.id, addr(pc)].some((k) => k && store.get('secure-' + k, false))) {
+    fixedPass = false;
+    return fail('Esse PC já usou a conexão segura antes e agora respondeu como uma versão antiga. Alguém na rede pode estar se passando por ele. Confira a versão do Hyperdesk lá.');
+  }
+  page('gate');
+  show('#statusBox', false);
+  show('#oldBox', true);
+  $('#oldGo').onclick = () => {
+    if (host !== m || !link) return;
+    legacy = true;
+    link.acceptLegacy();
+    status('Conectando…');
+    chain = chain.then(() => (host === m ? onMsg(m) : null)).catch((err) => console.error(err));
+  };
+}
 
 async function onMsg(m) {
   switch (m.type) {
-    case 'challenge': {
-      // com poucas voltas seria fácil descobrir a senha pela resposta; todo Hyperdesk usa MIN_ITER
-      if (!(m.iter >= MIN_ITER)) { fixedPass = false; return fail('Este PC pediu a senha de um jeito inseguro. Conexão recusada.'); }
+    case 'challenge': // versão antiga
+      if (!legacy) { host = m; return onOldHost(m); }
+    // falls through
+    case 'hello': {
       const failed = via; // já houve uma tentativa nesta conexão
       host = m;
       if (!failed) {
-        if (fixedPass && key) return prove(key, 'again');
-        if (linkCode) { const c = linkCode; linkCode = null; return prove(derive(c), 'link'); }
+        if (fixedPass && key) return prove(key, 'again', 'password');
+        if (linkCode) { const c = linkCode; linkCode = null; return prove(derive(c), 'link', 'code'); }
         const k = savedKey();
-        if (k) return prove(k, 'saved');
+        if (k) return prove(k, 'saved', 'password');
       }
       askSecret(!!failed && failed !== 'saved');
       break;
@@ -253,6 +289,7 @@ async function onMsg(m) {
       fixedPass = m.via === 'password';
       if (fixedPass && via === 'typed' && $('#remember').checked) saveKey();
       canType = !!m.typing;
+      if (link.secure) for (const k of [host.hostId, addr(pc)]) store.set('secure-' + k, true);
       const me = { id: host.hostId, name: host.hostName, host: pc.host, port: pc.port };
       recent = [me, ...store.get('recent', []).filter((r) => r.id !== me.id)].slice(0, 8);
       store.set('recent', recent);

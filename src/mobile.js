@@ -13,6 +13,8 @@ const FILES = {
   '/': [path.join(DIR, 'index.html'), 'text/html; charset=utf-8'],
   '/app.js': [path.join(DIR, 'app.js'), 'text/javascript; charset=utf-8'],
   '/sha256.js': [path.join(DIR, 'sha256.js'), 'text/javascript; charset=utf-8'],
+  '/noble.js': [path.join(__dirname, 'pake', 'noble.js'), 'text/javascript; charset=utf-8'],
+  '/pake.js': [path.join(__dirname, 'pake', 'pake.js'), 'text/javascript; charset=utf-8'],
   '/style.css': [path.join(DIR, 'style.css'), 'text/css; charset=utf-8'],
   '/app.webmanifest': [path.join(DIR, 'app.webmanifest'), 'application/manifest+json'],
   '/icon.png': [path.join(__dirname, '..', 'assets', 'icon.png'), 'image/png'],

@@ -109,7 +109,7 @@ function item({ name, sub, live, onConnect, onRemove }) {
   return it;
 }
 
-const connect = (host, port, name) => api.invoke('hmd:connect', { host, port, name }).catch((e) => toast(errMsg(e)));
+const connect = (host, port, name, id) => api.invoke('hmd:connect', { host, port, name, id }).catch((e) => toast(errMsg(e)));
 
 function renderPeers() {
   const box = $('#peers');
@@ -117,7 +117,7 @@ function renderPeers() {
   for (const p of peers) {
     box.appendChild(item({
       name: p.name, sub: `${p.address}${p.port !== 47810 ? ':' + p.port : ''}`, live: true,
-      onConnect: () => connect(p.address, p.port, p.name),
+      onConnect: () => connect(p.address, p.port, p.name, p.id),
     }));
   }
   $('#peersEmpty').classList.toggle('hidden', peers.length > 0);
@@ -133,7 +133,7 @@ function renderRecent() {
   for (const r of list) {
     box.appendChild(item({
       name: r.name, sub: `${r.host}${r.port !== 47810 ? ':' + r.port : ''}`,
-      onConnect: () => connect(r.host, r.port, r.name),
+      onConnect: () => connect(r.host, r.port, r.name, r.hostId),
       onRemove: () => api.invoke('hmd:remove-recent', r.host),
     }));
   }

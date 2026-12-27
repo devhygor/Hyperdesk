@@ -1,7 +1,7 @@
 {
   "name": "hyperdesk",
   "productName": "Hyperdesk",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "description": "Acesso remoto moderno para os PCs da casa (tela + controle via WebRTC na rede local)",
   "main": "src/main.js",
   "private": true,
@@ -14,7 +14,9 @@
   },
   "scripts": {
     "start": "electron .",
+    "test": "node --test",
     "icon": "node scripts/make-icon.js",
+    "noble": "node scripts/make-noble.js",
     "dist": "electron-builder --publish never",
     "dist:win": "electron-builder --win --publish never",
     "dist:linux": "electron-builder --linux --publish never"
@@ -25,8 +27,10 @@
     "ws": "^8.23.0"
   },
   "devDependencies": {
+    "@noble/curves": "2.5.2",
     "electron": "^33.4.11",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "esbuild": "0.28.2"
   },
   "build": {
     "appId": "br.com.hygor.hyperdesk",
