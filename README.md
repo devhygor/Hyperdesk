@@ -160,7 +160,7 @@ Não tem nada para baixar na App Store: o próprio PC entrega o app para o celul
 - Se parar de conectar de fora, abra o app Tailscale no iPhone: o acesso expira de tempos em tempos e é preciso entrar de novo.
 - Num PC Linux, os acentos dependem do layout do teclado dele: funcionam no ABNT2 e no americano internacional; no americano comum saem sem acento. Emoji e letras que o layout não tem são ignorados.
 - Ainda não há troca de arquivos nem "Espalhar telas" pelo celular. O texto copiado no PC vai para o celular em **Mais → Copiar no celular o texto do PC**.
-- A página vai pela rede de casa sem criptografia (http); o vídeo, o mouse e o teclado vão cifrados pelo WebRTC. Não use numa rede em que você não confia.
+- A página vai pela rede de casa sem criptografia (http); o vídeo, o mouse e o teclado vão cifrados pelo WebRTC. A entrada segura não cobre a própria página: alguém no controle da rede poderia trocá-la por outra e pegar o código. Não use numa rede em que você não confia, ou abra pelo endereço do Tailscale, que cifra tudo, inclusive a página.
 
 ### Vários PCs ao mesmo tempo (abas)
 
@@ -195,6 +195,15 @@ O botão **Imagem: padrão / nítida** na barra liga um motor próprio: o PC con
 
 Em **Este PC**, a opção **Abrir junto com o sistema** faz o Hyperdesk iniciar na bandeja ao ligar o computador.
 
+## Segurança
+
+- **O código e a senha não passam pela rede**, e quem grava a conexão não consegue descobri-los depois, testando um por um. Cada tentativa precisa ser feita no próprio PC, que bloqueia o endereço por 5 minutos após 5 erros e troca o código após 10.
+- **Os dois lados se provam:** quem controla mostra que sabe o segredo e o PC controlado também. Um PC falso na rede não entra no lugar do seu, e uma negociação de vídeo alterada no caminho derruba a conexão.
+- **PCs em versões antigas** (sem esta entrada segura, como a 0.1.21):
+  - Um PC antigo **não controla** um PC atualizado: ele só mostra que a conexão foi recusada. Atualize-o. O PC atualizado avisa quando isso acontece.
+  - Um PC atualizado ainda **pode controlar** um antigo, por exemplo para atualizá-lo à distância, depois de um aviso. Se o PC já tiver entrado com a proteção nova antes, não pode: seria sinal de alguém se passando por ele.
+  - No celular, vale a versão do PC que abre a página: se for antigo, atualize-o primeiro.
+
 ## Atualizações
 
 O app consulta as releases deste repositório ao abrir e a cada 6 horas. Quando sai versão nova, aparece uma notificação do sistema e uma faixa no topo da janela:
@@ -214,7 +223,7 @@ Os logs ficam em `%APPDATA%\Hyperdesk\logs` no Windows e em `~/.config/Hyperdesk
 | Descoberta | UDP broadcast na porta 47811 a cada 2 s |
 | Sinalização | WebSocket na porta 47810 (servidor dentro do app) |
 | Celular | Página servida em http na mesma porta (`src/mobile.js` e `src/mobile/`), que usa a mesma sinalização e o mesmo WebRTC |
-| Autenticação | O segredo não passa pela rede: o cliente deriva `PBKDF2(segredo, salt)` e devolve `HMAC(chave, nonce)`. Depois de 5 erros, o IP fica bloqueado por 5 min. O código muda a cada sessão |
+| Autenticação | PAKE nos dois sentidos (`src/pake/pake.js`): CPace com ristretto255 e SHA-512, sobre `PBKDF2(segredo, salt)`. A chave que sai dele autentica cada mensagem da sinalização (HMAC com contador), inclusive a impressão digital DTLS do WebRTC |
 | Vídeo e som | WebRTC P2P (DTLS), H.264 preferido (codificação por hardware), até 60 fps / 30 Mb/s, resolução cheia. Som do sistema só no Windows |
 | Mouse e teclado (Windows) | Canal de dados do WebRTC → `src/input/inject.ps1` (C# via Add-Type): `SetCursorPos` + `SendInput` por scancode (ABNT2 → ABNT2 sem tradução) |
 | Mouse e teclado (Linux) | `src/input/inject_linux.py` (só python3): XTest no X11, `/dev/uinput` no Wayland, por código evdev |
@@ -238,6 +247,8 @@ $env:HMD_PROFILE='b'; $env:HMD_PORT='47820'; $env:HMD_AUTOCONNECT='127.0.0.1:478
 ```
 
 `HMD_AUTOCONNECT` aceita vários PCs separados por vírgula (um por aba). `HMD_SNAPSHOT=<pasta>` salva prints das janelas depois de 9 s (`HMD_SNAPSHOT_DELAY` muda o tempo). `HMD_VIEWER_JS` roda um JavaScript nas janelas do viewer antes do print, por exemplo `toggleSpread()`.
+
+`npm test` confere a entrada segura contra os vetores do rascunho do CPace e contra os ataques que ela deve barrar. As contas de curva elíptica vêm do [@noble/curves](https://github.com/paulmillr/noble-curves), empacotado em `src/pake/noble.js`: depois de mudar a versão dele, rode `npm run noble`.
 
 ### Lançar uma versão
 

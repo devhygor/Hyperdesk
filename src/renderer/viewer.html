@@ -51,6 +51,17 @@
       <button id="statusClose" class="ghost hidden">Fechar</button>
     </div>
 
+    <!-- o outro PC está numa versão sem a entrada segura -->
+    <div class="card hidden" id="oldCard">
+      <h2>O outro PC precisa ser atualizado</h2>
+      <p class="muted">O Hyperdesk de lá é antigo e entra sem a proteção nova: alguém na mesma rede pode descobrir o código ou a senha, ou se passar por esse PC. Atualize o Hyperdesk lá.</p>
+      <p class="muted">Continue só se confiar nesta rede, por exemplo para atualizá-lo daqui. Se puder, use o código de 6 dígitos em vez da senha fixa.</p>
+      <div class="row">
+        <button type="button" class="ghost" id="oldCancel">Cancelar</button>
+        <button type="button" class="ghost" id="oldGo">Conectar mesmo assim</button>
+      </div>
+    </div>
+
     <form class="card hidden" id="authForm" autocomplete="off">
       <h2 id="authTitle">Acessar</h2>
       <p class="muted">Digite o <b>código de 6 dígitos</b> que aparece no outro PC, ou a senha fixa dele.</p>
@@ -64,6 +75,8 @@
     </form>
   </div>
 
+  <script src="../pake/noble.js"></script>
+  <script src="../pake/pake.js"></script>
   <script src="viewer.js"></script>
 </body>
 </html>

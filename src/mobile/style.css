@@ -41,7 +41,7 @@ header img { border-radius: 11px; }
 .tip b { color: var(--text); }
 
 #gate { display: flex; flex-direction: column; justify-content: center; }
-#authForm, #statusBox { display: flex; flex-direction: column; gap: 14px; }
+#authForm, #statusBox, #oldBox { display: flex; flex-direction: column; gap: 14px; }
 #statusBox { align-items: center; text-align: center; }
 #statusBox button { width: 100%; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; }

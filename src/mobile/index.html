@@ -44,6 +44,14 @@
       <button class="primary">Entrar</button>
       <button type="button" class="back">Voltar</button>
     </form>
+    <!-- o PC está numa versão sem a entrada segura -->
+    <div id="oldBox" class="hidden">
+      <h2>Esse PC precisa ser atualizado</h2>
+      <p class="muted">O Hyperdesk dele é antigo e entra sem a proteção nova: alguém na mesma rede pode descobrir o código ou a senha, ou se passar por esse PC. Atualize o Hyperdesk lá.</p>
+      <p class="muted">Continue só se confiar nesta rede, por exemplo para atualizá-lo daqui. Se puder, use o código de 6 dígitos em vez da senha fixa.</p>
+      <button type="button" class="back">Voltar</button>
+      <button type="button" id="oldGo">Conectar mesmo assim</button>
+    </div>
     <div id="statusBox">
       <div id="spinner"></div>
       <p id="statusText"></p>
@@ -128,6 +136,8 @@
   </div>
 
   <script src="/sha256.js"></script>
+  <script src="/noble.js"></script>
+  <script src="/pake.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

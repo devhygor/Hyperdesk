@@ -22,6 +22,7 @@ const autostart = require('./autostart');
 const clip = require('./clipboard');
 const engine = require('./engine');
 const mobile = require('./mobile');
+const Pake = require('./pake/pake');
 const { Transfer } = require('./transfer');
 
 const DEV = !app.isPackaged;
@@ -83,6 +84,7 @@ function loadSettings() {
   settings.allowIncoming ??= true;
   settings.showBanner ??= true; // faixa "Fulano está controlando este PC" no topo da tela
   settings.savedKeys ||= {};
+  settings.secureHosts ||= {}; // PCs que já entraram com o PAKE (src/pake/pake.js)
   settings.recent ||= [];
   saveSettings();
 }
@@ -105,8 +107,9 @@ function myIps() {
 }
 
 // ---------------------------------------------------------------- autenticação
-// O segredo (código de 6 dígitos ou senha fixa) nunca passa pela rede: o cliente deriva
-// PBKDF2(segredo, salt) e devolve HMAC(chave, nonce). A senha fixa fica guardada só como chave derivada.
+// O segredo (código de 6 dígitos ou senha fixa) nunca passa pela rede: os dois lados derivam
+// PBKDF2(segredo, salt) e provam um ao outro que têm a mesma chave por um PAKE (src/pake/pake.js).
+// A senha fixa fica guardada só como chave derivada.
 function normalizeSecret(s) {
   s = String(s ?? '').trim();
   return /^[\d\s]+$/.test(s) ? s.replace(/\s+/g, '') : s;
@@ -116,34 +119,41 @@ function deriveKey(secret) {
   return crypto.pbkdf2Sync(normalizeSecret(secret), Buffer.from(settings.salt, 'hex'), PBKDF2_ITER, 32, 'sha256');
 }
 
-const access = { code: '', codeKey: null };
+const access = { code: '', codeKey: null, fails: 0 };
 
 function newCode() {
   access.code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
   access.codeKey = deriveKey(access.code);
+  access.fails = 0;
   pushState();
 }
 
-function checkProof(proofHex, nonce) {
-  let proof;
-  try { proof = Buffer.from(String(proofHex), 'hex'); } catch { return null; }
-  if (proof.length !== 32) return null;
-  const candidates = [['code', access.codeKey]];
-  if (settings.passwordKey) candidates.push(['password', Buffer.from(settings.passwordKey, 'hex')]);
-  for (const [via, key] of candidates) {
-    if (!key) continue;
-    const expected = crypto.createHmac('sha256', key).update(nonce).digest();
-    if (crypto.timingSafeEqual(expected, proof)) return via;
-  }
-  return null;
-}
+const secretKey = (via) => (via === 'code' ? access.codeKey
+  : settings.passwordKey ? Buffer.from(settings.passwordKey, 'hex') : null);
 
 const fails = new Map(); // ip -> { count, until }
-function registerFail(ip) {
+const locked = (ip) => (fails.get(ip)?.until || 0) > Date.now();
+// o bloqueio é por IP, e na rede dá para trocar de IP: depois de alguns erros somados, o código muda
+const MAX_CODE_FAILS = 10;
+function registerFail(ip, via) {
   const f = fails.get(ip) || { count: 0, until: 0 };
   f.count++;
   if (f.count >= 5) { f.until = Date.now() + 5 * 60_000; f.count = 0; }
   fails.set(ip, f);
+  if (via === 'code' && ++access.fails >= MAX_CODE_FAILS) {
+    console.warn('[servidor] muitos códigos errados: trocando o código');
+    newCode();
+  }
+}
+
+// Quem controla está numa versão sem o PAKE: a tela dele só diz que a conexão foi recusada, então o aviso
+// do que fazer aparece aqui
+let oldNoticeAt = 0;
+function noticeOldVersion(ip) {
+  console.warn(`[servidor] ${ip} tentou conectar com uma versão antiga do Hyperdesk: recusado`);
+  if (Date.now() - oldNoticeAt < 10 * 60_000) return;
+  oldNoticeAt = Date.now();
+  notify(`${ip} tentou controlar este PC com uma versão antiga do Hyperdesk. Atualize o Hyperdesk lá para conectar.`);
 }
 
 // ---------------------------------------------------------------- servidor (este PC sendo controlado)
@@ -284,7 +294,12 @@ function startServer() {
   startHeartbeat();
   wss.on('connection', (ws, req) => {
     const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
-    const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
+    const link = new Pake.Host({
+      write: (raw) => { if (ws.readyState === 1) ws.send(raw); },
+      info: { salt: settings.salt, iter: PBKDF2_ITER, hostId: settings.deviceId, hostName: myName() },
+      keyFor: secretKey,
+    });
+    const send = (m) => link.send(m);
     ws.lastPong = Date.now();
     ws.on('pong', () => { ws.lastPong = Date.now(); });
 
@@ -302,36 +317,44 @@ function startServer() {
     if (sessionStale()) { console.log('[servidor] sessão anterior sem resposta: liberando'); endSession(); }
     // o mesmo PC reconectando (ex.: o app dele travou e foi reaberto) passa: a troca acontece depois da senha
     if (session && session.ip !== ip) { send({ type: 'error', reason: 'busy' }); return ws.close(); }
-    const lock = fails.get(ip);
-    if (lock && lock.until > Date.now()) { send({ type: 'error', reason: 'locked' }); return ws.close(); }
+    // versões antigas não mandam o "v": recusa antes de elas mandarem a prova antiga, que dá para quebrar
+    // fora da rede
+    if (url.searchParams.get('v') !== String(Pake.VERSION)) {
+      noticeOldVersion(ip);
+      send({ type: 'error', reason: 'old' });
+      return ws.close();
+    }
+    if (locked(ip)) { send({ type: 'error', reason: 'locked' }); return ws.close(); }
 
     let authed = false;
-    let nonce = '';
-    const challenge = () => {
-      nonce = crypto.randomBytes(16).toString('hex');
-      send({
-        type: 'challenge', nonce, salt: settings.salt, iter: PBKDF2_ITER,
-        hostId: settings.deviceId, hostName: myName(),
-      });
-    };
-    challenge();
+    link.start();
     const timeout = setTimeout(() => { if (!authed) ws.close(); }, 3 * 60_000);
 
     ws.on('message', async (raw) => {
       let m;
-      try { m = JSON.parse(raw); } catch { return; }
+      let entry;
+      try {
+        m = link.chan ? link.chan.open(raw) : JSON.parse(raw);
+        if (!authed) {
+          if (m?.type === 'pake') return link.reply(m);
+          if (m?.type !== 'pake-confirm') return;
+          // confere aqui também: várias conexões abertas ao mesmo tempo não rendem palpites a mais
+          if (locked(ip)) { send({ type: 'error', reason: 'locked' }); return ws.close(); }
+        }
+      } catch (e) {
+        console.warn(`[servidor] conexão de ${ip} encerrada: ${e.message}`);
+        return ws.terminate();
+      }
 
       if (!authed) {
-        if (m.type !== 'auth') return;
         if (sessionStale()) endSession();
         if (session && session.ip !== ip) { send({ type: 'error', reason: 'busy' }); return ws.close(); }
-        const via = checkProof(m.proof, nonce);
-        if (!via) {
-          registerFail(ip);
-          const l = fails.get(ip);
-          if (l.until > Date.now()) { send({ type: 'error', reason: 'locked' }); return ws.close(); }
+        try { entry = link.confirm(m); } catch { return ws.terminate(); }
+        if (!entry.ok) {
+          registerFail(ip, entry.via);
+          if (locked(ip)) { send({ type: 'error', reason: 'locked' }); return ws.close(); }
           send({ type: 'auth-fail' });
-          return challenge();
+          return link.start();
         }
         authed = true;
         clearTimeout(timeout);
@@ -340,7 +363,7 @@ function startServer() {
           console.log('[servidor] o mesmo PC reconectou: trocando a sessão antiga pela nova');
           endSession();
         }
-        const mine = session = { sid: ++sessionSeq, ws, send, peer: String(m.name || 'Outro PC').slice(0, 60), ip, screens: [], current: null };
+        const mine = session = { sid: ++sessionSeq, ws, send, peer: entry.name || 'Outro PC', ip, screens: [], current: null };
         try {
           mine.screens = await listScreens();
         } catch (e) {
@@ -350,7 +373,7 @@ function startServer() {
         if (session !== mine) return ws.close();
         const first = session.screens.find((s) => s.primary) || session.screens[0];
         if (!first) { send({ type: 'error', reason: 'noscreen' }); return ws.close(); }
-        send({ type: 'auth-ok', via, screens: publicScreens(), current: first.sourceId, canVirtual: CAN_VIRTUAL, typing: true });
+        send({ type: 'auth-ok', via: entry.via, screens: publicScreens(), current: first.sourceId, canVirtual: CAN_VIRTUAL, typing: true });
         startCapture(first, true);
         showBanner();
         pushState();
@@ -1224,11 +1247,14 @@ function registerIpc() {
     };
     saveSettings(); return true;
   });
+  ipcMain.handle('hmd:is-secure-host', (_e, hostId) => Object.hasOwn(settings.secureHosts, String(hostId)));
   ipcMain.handle('hmd:forget-key', (_e, hostId) => { delete settings.savedKeys[hostId]; saveSettings(); });
   ipcMain.handle('hmd:viewer-connected', (e, info) => {
     const t = viewers.get(e.sender);
     if (!t) return;
     const p = t.params;
+    // já entrou com a conexão segura: daqui em diante, este PC não aceita mais ele como "versão antiga"
+    if (info.secure && info.hostId) settings.secureHosts[info.hostId] = true;
     t.title = String(info.hostName || p.name || p.host).slice(0, 60);
     t.state = 'ok';
     pushTabs();

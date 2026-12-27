@@ -7,6 +7,8 @@ const stage = $('#stage');
 
 let params = null;
 let ws = null;
+let link = null;         // entrada segura e mensagens seladas (src/pake/pake.js)
+let legacy = false;      // o outro PC é de versão antiga e a pessoa aceitou conectar assim mesmo
 let pc = null;
 let input = null;
 let moveCh = null; // canal sem ordem e sem reenvio, só para o movimento do mouse (outro PC numa versão antiga não tem)
@@ -30,6 +32,7 @@ const REASONS = {
   locked: 'Muitas tentativas erradas. Espere 5 minutos e tente de novo.',
   noscreen: 'O outro PC não encontrou nenhuma tela para mostrar.',
   capture: 'O outro PC não conseguiu capturar a tela.',
+  old: 'O outro PC está com uma versão mais nova do Hyperdesk. Atualize este PC para conectar.',
 };
 
 // ---------------------------------------------------------------- utilidades
@@ -44,12 +47,13 @@ async function derive(secret, saltHex, iter) {
   const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(saltHex), iterations: iter }, base, 256);
   return new Uint8Array(bits);
 }
-async function sendProof(key) {
+async function sendProof(key, via) {
+  if (!legacy) return link.prove(key, via, params.myName);
   const k = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(hostInfo.nonce));
   send({ type: 'auth', proof: hex(new Uint8Array(sig)), name: params.myName });
 }
-const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
+const send = (m) => link?.send(m);
 // Toda mensagem de mouse/teclado leva um número de sequência ("q"): o outro lado descarta movimento
 // que chegar depois de um mais novo (o canal de movimento não garante ordem).
 let seq = 0;
@@ -82,6 +86,7 @@ const sendCtl = (o) => { if (ctl?.readyState === 'open') ctl.send(JSON.stringify
 function status(text, { spinner = true, closable = false } = {}) {
   $('#overlay').classList.remove('hidden');
   $('#authForm').classList.add('hidden');
+  $('#oldCard').classList.add('hidden');
   $('#statusCard').classList.remove('hidden');
   $('#statusText').textContent = text;
   $('#spinner').classList.toggle('hidden', !spinner);
@@ -119,15 +124,41 @@ $('#authForm').onsubmit = async (e) => {
   rememberAsked = $('#remember').checked;
   status('Verificando…');
   pendingKey = await derive(secret, hostInfo.salt, hostInfo.iter);
-  await sendProof(pendingKey);
+  await sendProof(pendingKey, Pake.viaOf(secret));
 };
+
+// O outro PC respondeu como versão antiga. Se ele já entrou com a proteção nova antes, isso é sinal de alguém
+// na rede se passando por ele para receber a prova antiga (que dá para quebrar): não deixa seguir
+async function onOldHost(m) {
+  if (await api.invoke('hmd:is-secure-host', m.hostId)) {
+    return fail('Este PC já usou a conexão segura antes e agora respondeu como uma versão antiga. Alguém na rede pode estar se passando por ele. Confira a versão do Hyperdesk lá.');
+  }
+  $('#statusCard').classList.add('hidden');
+  $('#oldCard').classList.remove('hidden');
+  $('#oldGo').onclick = () => {
+    link.acceptLegacy();
+    legacy = true;
+    status('Conectando…');
+    queue(() => onMsg(m));
+  };
+}
+$('#oldCancel').onclick = () => api.send('hmd:viewer-close');
 
 // ---------------------------------------------------------------- sinalização
 function connect() {
   status(`Conectando a ${params.name || params.host}…`);
   const host = params.host.includes(':') ? `[${params.host}]` : params.host;
-  ws = new WebSocket(`ws://${host}:${params.port}`);
-  ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } queue(m); };
+  ws = new WebSocket(`ws://${host}:${params.port}/?v=${Pake.VERSION}`);
+  link = new Pake.Client((raw) => { if (ws.readyState === 1) ws.send(raw); });
+  ws.onmessage = (e) => queue(async () => {
+    if (ended) return;
+    let m;
+    try { m = link.receive(e.data); } catch (err) {
+      api.send('hmd:log', 'conexão recusada:', err.message);
+      return fail('A resposta não veio do PC certo ou foi alterada no caminho. A conexão foi encerrada por segurança.');
+    }
+    if (m) await onMsg(m);
+  });
   ws.onclose = () => {
     if (ended) return;
     fail(connectedOnce ? 'A conexão foi encerrada pelo outro PC.' : `Não foi possível conectar a ${params.host}:${params.port}. O Hyperdesk está aberto lá e o firewall liberou?`);
@@ -135,22 +166,25 @@ function connect() {
 }
 
 let chain = Promise.resolve();
-const queue = (m) => { chain = chain.then(() => onMsg(m)).catch((e) => console.error(e)); };
+const queue = (fn) => { chain = chain.then(fn).catch((e) => console.error(e)); };
 
 async function onMsg(m) {
   switch (m.type) {
-    case 'challenge': {
+    case 'challenge': // versão antiga
+      if (!legacy) return onOldHost(m);
+    // falls through
+    case 'hello': {
       hostInfo = m;
       $('#peer').textContent = m.hostName;
       if (!triedSaved) {
         triedSaved = true;
         const saved = await api.invoke('hmd:get-saved-key', m.hostId, m.salt);
-        if (saved) { usingSaved = true; pendingKey = unhex(saved); status('Entrando com a senha salva…'); return sendProof(pendingKey); }
+        if (saved) { usingSaved = true; pendingKey = unhex(saved); status('Entrando com a senha salva…'); return sendProof(pendingKey, 'password'); }
       }
       if (params.autoSecret && !triedAuto) {
         triedAuto = true;
         pendingKey = await derive(params.autoSecret, m.salt, m.iter);
-        return sendProof(pendingKey);
+        return sendProof(pendingKey, Pake.viaOf(params.autoSecret));
       }
       askSecret();
       break;
@@ -164,7 +198,7 @@ async function onMsg(m) {
       if (m.via === 'password' && rememberAsked && pendingKey && !usingSaved) {
         api.invoke('hmd:save-key', hostInfo.hostId, hostInfo.salt, hex(pendingKey), hostInfo.hostName);
       }
-      api.invoke('hmd:viewer-connected', { hostId: hostInfo.hostId, hostName: hostInfo.hostName });
+      api.invoke('hmd:viewer-connected', { hostId: hostInfo.hostId, hostName: hostInfo.hostName, secure: link.secure });
       remoteCanVirtual = !!m.canVirtual;
       fillScreens(m.screens, m.current);
       status('Abrindo a tela…');
