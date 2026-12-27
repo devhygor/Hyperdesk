@@ -84,7 +84,7 @@ function loadSettings() {
   settings.allowIncoming ??= true;
   settings.showBanner ??= true; // faixa "Fulano está controlando este PC" no topo da tela
   settings.savedKeys ||= {};
-  settings.secureHosts ||= {}; // PCs que já entraram com o PAKE (src/pake/pake.js)
+  settings.secureHosts ||= {}; // PCs que já entraram com o PAKE (src/pake/pake.js), pelo id e pelo endereço
   settings.recent ||= [];
   saveSettings();
 }
@@ -145,6 +145,9 @@ function registerFail(ip, via) {
     newCode();
   }
 }
+
+const waiting = new Map(); // ip -> conexões abertas que ainda não entraram
+const MAX_WAITING = 10;
 
 // Quem controla está numa versão sem o PAKE: a tela dele só diz que a conexão foi recusada, então o aviso
 // do que fazer aparece aqui
@@ -326,9 +329,23 @@ function startServer() {
     }
     if (locked(ip)) { send({ type: 'error', reason: 'locked' }); return ws.close(); }
 
+    // quem ainda não entrou ocupa memória e conta: poucos por IP
+    if ((waiting.get(ip) || 0) >= MAX_WAITING) return ws.terminate();
+    waiting.set(ip, (waiting.get(ip) || 0) + 1);
+    let counted = true;
+    const doneWaiting = () => {
+      if (!counted) return;
+      counted = false;
+      const n = waiting.get(ip) - 1;
+      if (n) waiting.set(ip, n); else waiting.delete(ip);
+    };
+
     let authed = false;
     link.start();
-    const timeout = setTimeout(() => { if (!authed) ws.close(); }, 3 * 60_000);
+    // 3 minutos para a pessoa digitar; depois de começar a troca, quem responde é o app, na hora
+    const giveUp = (ms) => setTimeout(() => { if (!authed) ws.terminate(); }, ms);
+    let timeout = giveUp(3 * 60_000);
+    const patience = (ms) => { clearTimeout(timeout); timeout = giveUp(ms); };
 
     ws.on('message', async (raw) => {
       let m;
@@ -336,7 +353,7 @@ function startServer() {
       try {
         m = link.chan ? link.chan.open(raw) : JSON.parse(raw);
         if (!authed) {
-          if (m?.type === 'pake') return link.reply(m);
+          if (m?.type === 'pake') { patience(10_000); return link.reply(m); }
           if (m?.type !== 'pake-confirm') return;
           // confere aqui também: várias conexões abertas ao mesmo tempo não rendem palpites a mais
           if (locked(ip)) { send({ type: 'error', reason: 'locked' }); return ws.close(); }
@@ -354,10 +371,12 @@ function startServer() {
           registerFail(ip, entry.via);
           if (locked(ip)) { send({ type: 'error', reason: 'locked' }); return ws.close(); }
           send({ type: 'auth-fail' });
+          patience(3 * 60_000);
           return link.start();
         }
         authed = true;
         clearTimeout(timeout);
+        doneWaiting();
         fails.delete(ip);
         if (session) { // o mesmo PC voltou com a senha certa: a sessão antiga dele fica para trás
           console.log('[servidor] o mesmo PC reconectou: trocando a sessão antiga pela nova');
@@ -386,6 +405,7 @@ function startServer() {
 
     ws.on('close', () => {
       clearTimeout(timeout);
+      doneWaiting();
       if (session?.ws === ws) endSession();
     });
     ws.on('error', () => {});
@@ -1217,7 +1237,7 @@ function registerIpc() {
     let h = host;
     const m = host.match(/^([^:\[\]]+):(\d+)$/); // "ip:porta"
     if (m) { h = m[1]; port = Number(m[2]); }
-    openViewer({ host: h, port, name: p.name || '' });
+    openViewer({ host: h, port, name: p.name || '', id: String(p.id || '') });
   });
   ipcMain.handle('hmd:remove-recent', (_e, host) => {
     settings.recent = settings.recent.filter((r) => r.host !== host);
@@ -1247,14 +1267,18 @@ function registerIpc() {
     };
     saveSettings(); return true;
   });
-  ipcMain.handle('hmd:is-secure-host', (_e, hostId) => Object.hasOwn(settings.secureHosts, String(hostId)));
+  // o id que veio na resposta pode ser inventado: vale também o do PC escolhido na lista e o endereço
+  ipcMain.handle('hmd:is-secure-host', (e, hostId) => {
+    const p = viewers.get(e.sender)?.params;
+    return [hostId, p?.id, p && `${p.host}:${p.port}`].some((k) => k && Object.hasOwn(settings.secureHosts, String(k)));
+  });
   ipcMain.handle('hmd:forget-key', (_e, hostId) => { delete settings.savedKeys[hostId]; saveSettings(); });
   ipcMain.handle('hmd:viewer-connected', (e, info) => {
     const t = viewers.get(e.sender);
     if (!t) return;
     const p = t.params;
     // já entrou com a conexão segura: daqui em diante, este PC não aceita mais ele como "versão antiga"
-    if (info.secure && info.hostId) settings.secureHosts[info.hostId] = true;
+    if (info.secure) for (const k of [info.hostId, `${p.host}:${p.port}`]) settings.secureHosts[k] = true;
     t.title = String(info.hostName || p.name || p.host).slice(0, 60);
     t.state = 'ok';
     pushTabs();

@@ -72,7 +72,10 @@ test('com o código ou a senha certos, os dois lados entram e conversam selado',
   assert.deepEqual(p.c.receive(p.toC.shift()), { type: 'offer', sdp: 'maçã 🍎' });
   p.c.send({ type: 'answer', sdp: 'x' });
   assert.deepEqual(p.h.chan.open(p.toH.shift()), { type: 'answer', sdp: 'x' });
-  assert.equal(enter(pair(), key('senha boa'), 'password').ok, true);
+  const q = pair();
+  assert.equal(enter(q, key('senha boa'), 'password').ok, true);
+  q.c.receive(q.toC.shift());
+  assert.ok(q.c.secure);
 });
 
 test('segredo errado, trocado de tipo ou inexistente não entra, e dá para tentar de novo', () => {
@@ -85,6 +88,16 @@ test('segredo errado, trocado de tipo ou inexistente não entra, e dá para tent
   p.h.start();
   assert.equal(p.c.receive(p.toC.shift()).type, 'auth-fail');
   assert.equal(enter(p, key('123456'), 'code').ok, true);
+  p.c.receive(p.toC.shift());
+  assert.ok(p.c.secure);
+});
+
+test('PBKDF2 do celular dá a mesma chave que o do PC', () => {
+  const Sha = require('../src/mobile/sha256');
+  const salt = crypto.randomBytes(16);
+  for (const s of ['123456', 'senha com acentuação', 'x'.repeat(100)]) {
+    assert.equal(hex(Sha.pbkdf2(new TextEncoder().encode(s), salt, 120000)), crypto.pbkdf2Sync(s, salt, 120000, 32, 'sha256').toString('hex'));
+  }
 });
 
 test('cada "hello" vale um palpite só', () => {

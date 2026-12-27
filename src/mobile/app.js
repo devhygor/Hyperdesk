@@ -248,7 +248,8 @@ $('#authForm').onsubmit = (e) => {
 // O PC respondeu como versão antiga. Se ele já entrou com a proteção nova antes, isso é sinal de alguém na
 // rede se passando por ele para receber a prova antiga (que dá para quebrar): não deixa seguir
 function onOldHost(m) {
-  if (store.get('secure', []).includes(m.hostId)) {
+  // o id da resposta pode ser inventado: vale também o do PC escolhido na lista e o endereço
+  if ([m.hostId, pc.id, addr(pc)].some((k) => k && store.get('secure-' + k, false))) {
     fixedPass = false;
     return fail('Esse PC já usou a conexão segura antes e agora respondeu como uma versão antiga. Alguém na rede pode estar se passando por ele. Confira a versão do Hyperdesk lá.');
   }
@@ -288,7 +289,7 @@ async function onMsg(m) {
       fixedPass = m.via === 'password';
       if (fixedPass && via === 'typed' && $('#remember').checked) saveKey();
       canType = !!m.typing;
-      if (link.secure) store.set('secure', [...new Set([...store.get('secure', []), host.hostId])]);
+      if (link.secure) for (const k of [host.hostId, addr(pc)]) store.set('secure-' + k, true);
       const me = { id: host.hostId, name: host.hostName, host: pc.host, port: pc.port };
       recent = [me, ...store.get('recent', []).filter((r) => r.id !== me.id)].slice(0, 8);
       store.set('recent', recent);
