@@ -50,6 +50,40 @@ function renderState(s) {
     $('#fixInput').classList.toggle('hidden', !fixable);
   }
   renderRecent();
+  renderMobile();
+}
+
+// ---- celular: QR code com o endereço deste PC. O código de acesso vai depois do "#", que o navegador
+// não manda pela rede
+let mobileIp = null;
+let qrShown = '';
+async function renderMobile() {
+  const list = st.mobile || [];
+  $('#mobileBox').classList.toggle('hidden', !st.allowIncoming || !list.length);
+  if (!list.length) return;
+  if (!list.some((a) => a.address === mobileIp)) mobileIp = list[0].address;
+  const base = (ip) => `http://${ip}:${st.port}`;
+  const box = $('#mobileUrls');
+  box.innerHTML = '';
+  for (const a of list) {
+    const b = el('button', a.address === mobileIp ? 'on' : '', base(a.address) + (a.tailscale ? ' (Tailscale)' : ''));
+    b.title = 'Mostrar o QR code deste endereço';
+    b.onclick = () => { mobileIp = a.address; renderMobile(); };
+    box.appendChild(b);
+  }
+  const url = `${base(mobileIp)}/#codigo=${st.code}`;
+  if (url === qrShown) return;
+  qrShown = url;
+  const rows = await api.invoke('hmd:qr', url);
+  if (qrShown !== url) return;
+  const quiet = 3, px = 6;
+  const cv = $('#qr');
+  cv.width = cv.height = (rows.length + quiet * 2) * px;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, cv.width, cv.height);
+  g.fillStyle = '#0b0d12';
+  rows.forEach((r, y) => [...r].forEach((v, x) => { if (v === '1') g.fillRect((x + quiet) * px, (y + quiet) * px, px, px); }));
 }
 
 function item({ name, sub, live, onConnect, onRemove }) {

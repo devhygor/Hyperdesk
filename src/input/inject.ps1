@@ -6,6 +6,7 @@
 #   H delta          roda horizontal (positivo = para a direita)
 #   K scan ext 1|0   tecla por scancode (ext = prefixo E0)
 #   V vk 1|0         tecla por virtual-key
+#   T base64         digita um texto (UTF-8), caractere por caractere, sem depender do layout
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -72,6 +73,18 @@ public static class HmdInj {
 
   public static void KeyVk(int vk, bool down) { Send(Key((ushort)vk, 0, down ? 0u : 0x0002u)); }
 
+  public static void Text(string s) {
+    foreach (char c in s) {
+      if (c == '\r') continue;
+      if (c == '\n' || c == '\t') {
+        ushort vk = c == '\n' ? (ushort)0x0D : (ushort)0x09;
+        Send(Key(vk, 0, 0u)); Send(Key(vk, 0, 0x0002u));
+        continue;
+      }
+      Send(Key(0, c, 0x0004u)); Send(Key(0, c, 0x0004u | 0x0002u)); // UNICODE
+    }
+  }
+
   public static void Run() {
     try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { try { SetProcessDPIAware(); } catch { } }
     Console.Out.WriteLine("ready"); Console.Out.Flush();
@@ -88,6 +101,7 @@ public static class HmdInj {
       case "H": Wheel(int.Parse(p[1]), true); break;
       case "K": KeyScan(int.Parse(p[1]), p[2] == "1", p[3] == "1"); break;
       case "V": KeyVk(int.Parse(p[1]), p[2] == "1"); break;
+      case "T": Text(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(p[1]))); break;
     }
   }
 }

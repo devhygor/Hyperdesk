@@ -13,12 +13,14 @@ const os = require('os');
 const fs = require('fs');
 const crypto = require('crypto');
 const dgram = require('dgram');
+const http = require('http');
 const { WebSocketServer, WebSocket } = require('ws');
 const { WinHelper } = require('./input/winhelper');
 const updater = require('./updater');
 const autostart = require('./autostart');
 const clip = require('./clipboard');
 const engine = require('./engine');
+const mobile = require('./mobile');
 const { Transfer } = require('./transfer');
 
 const DEV = !app.isPackaged;
@@ -270,7 +272,13 @@ function startHeartbeat() {
 const sessionStale = () => session && Date.now() - (session.ws.lastPong || 0) > PING_MS * 2;
 
 function startServer() {
-  wss = new WebSocketServer({ port: PORT, maxPayload: 1 << 20 });
+  // a mesma porta atende a sinalização (WebSocket) e a página para celular (src/mobile.js)
+  const server = http.createServer(mobile.handler({
+    enabled: () => settings.allowIncoming,
+    pcs: () => [{ id: settings.deviceId, name: myName(), self: true }, ...peerList()],
+  }));
+  wss = new WebSocketServer({ server, maxPayload: 1 << 20 }); // repassa os erros do servidor http
+  server.listen(PORT);
   wss.on('error', (e) => console.error('[servidor]', e.message));
   startHeartbeat();
   wss.on('connection', (ws, req) => {
@@ -331,15 +339,17 @@ function startServer() {
           console.log('[servidor] o mesmo PC reconectou: trocando a sessão antiga pela nova');
           endSession();
         }
-        session = { sid: ++sessionSeq, ws, send, peer: String(m.name || 'Outro PC').slice(0, 60), ip, screens: [], current: null };
+        const mine = session = { sid: ++sessionSeq, ws, send, peer: String(m.name || 'Outro PC').slice(0, 60), ip, screens: [], current: null };
         try {
-          session.screens = await listScreens();
+          mine.screens = await listScreens();
         } catch (e) {
           console.error('[telas]', e);
         }
+        // enquanto as telas eram listadas, esta conexão caiu ou o mesmo aparelho entrou de novo
+        if (session !== mine) return ws.close();
         const first = session.screens.find((s) => s.primary) || session.screens[0];
         if (!first) { send({ type: 'error', reason: 'noscreen' }); return ws.close(); }
-        send({ type: 'auth-ok', via, screens: publicScreens(), current: first.sourceId, canVirtual: CAN_VIRTUAL });
+        send({ type: 'auth-ok', via, screens: publicScreens(), current: first.sourceId, canVirtual: CAN_VIRTUAL, typing: true });
         startCapture(first, true);
         showBanner();
         pushState();
@@ -887,6 +897,7 @@ function state() {
     name: myName(),
     ips: myIps().map((i) => i.address),
     port: PORT,
+    mobile: mobile.addresses(myIps()),
     code: access.code,
     allowIncoming: settings.allowIncoming,
     showBanner: settings.showBanner,
@@ -1134,6 +1145,7 @@ function registerIpc() {
   ipcMain.handle('hmd:fix-linux-input', () => fixLinuxInput());
   ipcMain.handle('hmd:update-restart', () => { app.isQuitting = true; updater.restart(); });
   ipcMain.handle('hmd:get-peers', () => peerList());
+  ipcMain.handle('hmd:qr', (_e, text) => mobile.qr(String(text).slice(0, 200)));
   ipcMain.handle('hmd:new-code', () => { newCode(); return state(); });
   ipcMain.handle('hmd:set-allow', (_e, v) => { setAllow(v); return state(); });
   ipcMain.handle('hmd:set-banner', (_e, v) => {
@@ -1348,6 +1360,12 @@ app.whenReady().then(() => {
     changed: (u) => { mainWin?.webContents.send('hmd:update', u); updateTray(); },
     clicked: showMain,
   });
+  // o IP mudou (outro Wi-Fi, roteador reiniciado): atualiza o endereço e o QR code na janela
+  let lastIps = JSON.stringify(myIps());
+  setInterval(() => {
+    const ips = JSON.stringify(myIps());
+    if (ips !== lastIps) { lastIps = ips; pushState(); }
+  }, 5000);
   // o injetor demora um pouco a subir; atualiza o aviso de "controle indisponível" na tela
   setTimeout(pushState, 4000);
   console.log(`[Hyperdesk] ${myName()} pronto na porta ${PORT}`);
