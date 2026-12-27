@@ -137,6 +137,7 @@ let host = null;      // o "challenge" do PC
 let key = null;
 let via = null;       // como a chave entrou nesta tentativa: 'saved' | 'link' | 'typed' | 'again'
 let fixedPass = false; // entrou com a senha fixa: dá para reconectar sozinho (o código muda a cada sessão)
+const MIN_ITER = 120_000; // PBKDF2_ITER do src/main.js
 let linkCode = null;   // código que veio no QR code
 let live = false;      // imagem na tela
 let retries = 0;
@@ -147,8 +148,11 @@ let chain = Promise.resolve();
 
 const sendWs = (m) => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
 
-function open(p) {
+// code: só o do QR code, e só para o PC que o mostrou. Aberto outro PC, ele é esquecido: não pode ir para um
+// PC falso que se anuncie na rede
+function open(p, code = null) {
   pc = p;
+  linkCode = code;
   key = null;
   fixedPass = false;
   retries = 0;
@@ -229,6 +233,8 @@ $('#authForm').onsubmit = (e) => {
 async function onMsg(m) {
   switch (m.type) {
     case 'challenge': {
+      // com poucas voltas seria fácil descobrir a senha pela resposta; todo Hyperdesk usa MIN_ITER
+      if (!(m.iter >= MIN_ITER)) { fixedPass = false; return fail('Este PC pediu a senha de um jeito inseguro. Conexão recusada.'); }
       const failed = via; // já houve uma tentativa nesta conexão
       host = m;
       if (!failed) {
@@ -765,4 +771,4 @@ show('#installTip', !standalone && /iPhone|iPad|Macintosh/.test(navigator.userAg
 page('home');
 const fromQr = /^#codigo=(\d{6})$/.exec(location.hash);
 if (location.hash) history.replaceState(null, '', location.pathname); // o código não fica no endereço nem no atalho
-if (fromQr) { linkCode = fromQr[1]; open({ ...here, name: '' }); }
+if (fromQr) open({ ...here, name: '' }, fromQr[1]);
